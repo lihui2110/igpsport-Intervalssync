@@ -1,8 +1,10 @@
-"""Verify the new orange circular-arrow brand icon and Android adaptive setup."""
+"""Verify the new diagonal circular-arrow brand icon and Android adaptive setup."""
 
 from __future__ import annotations
 
 import struct
+import math
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,15 +19,18 @@ def _png_size(path: Path) -> tuple[int, int]:
     return struct.unpack(">II", data[16:24])
 
 
-def test_brand_icon_is_orange_with_white_circular_arrows():
+def test_brand_icon_is_orange_with_white_diagonal_arrows():
     svg = (ROOT / "assets/icon.svg").read_text(encoding="utf-8")
 
-    assert "#FF4F23" in svg
+    assert "#FF4D00" in svg
     assert "#FFFFFF" in svg
-    # The mark is authored as two circular arcs plus two arrowheads, not an
-    # embedded raster or the previous iGPSPORT location/heartbeat drawing.
+    # The mark is authored as two circular arcs plus two arrowheads, rotated
+    # 45 degrees so the arrows point diagonally. It is not an embedded raster
+    # or the previous iGPSPORT location/heartbeat drawing.
     assert svg.count(" A26 26 ") == 2
-    assert svg.count("stroke-width=\"9\"") == 1
+    assert svg.count('stroke-width="10"') == 1
+    assert 'rotate(45 54 54)' in svg
+    assert 'scale(0.96)' in svg
     assert svg.count(" Z\"") == 2
     assert "<image" not in svg
 
@@ -34,6 +39,22 @@ def test_brand_icon_is_orange_with_white_circular_arrows():
         ROOT / "assets/icon.png"
     ).read_bytes() == (TEMPLATE / "images/icon.png").read_bytes()
     assert _png_size(TEMPLATE / "images/favicon.png") == (256, 256)
+
+
+def test_icon_foreground_fits_android_adaptive_safe_zone():
+    svg = (ROOT / "assets/icon.svg").read_text(encoding="utf-8")
+    # Arc centreline radius (26) plus half the 10dp stroke.
+    max_radius = 26 + 5
+    # The two arrowheads are the only paths with L segments. Their farthest
+    # vertices must fit, after the 0.96 group scale, in the 33dp radius of the
+    # 66dp Android adaptive-icon safe circle.
+    for x, y in re.findall(r"L([\d.]+) ([\d.]+)", svg):
+        max_radius = max(
+            max_radius,
+            math.hypot(float(x) - 54, float(y) - 54),
+        )
+    assert max_radius * 0.96 <= 33
+    assert max_radius * 0.96 >= 31
 
 
 def test_android_legacy_and_round_launcher_densities_are_complete():
@@ -64,7 +85,7 @@ def test_android_adaptive_icon_has_monochrome_layer():
         assert "@drawable/ic_launcher_monochrome" in adaptive
 
     colors = (RES / "values/colors.xml").read_text(encoding="utf-8")
-    assert '#FF4F23' in colors
+    assert '#FF4D00' in colors
     for name in (
         "ic_launcher_foreground.xml",
         "ic_launcher_monochrome.xml",
@@ -73,12 +94,16 @@ def test_android_adaptive_icon_has_monochrome_layer():
         assert "<vector" in vector
         assert 'android:strokeColor="#FFFFFF"' in vector
         assert 'android:fillColor="#FFFFFF"' in vector
+        assert 'android:rotation="45"' in vector
+        assert 'android:scaleX="0.96"' in vector
+        assert 'android:strokeWidth="10"' in vector
+        assert 'android:strokeLineCap="round"' in vector
 
 
 def test_flet_does_not_overwrite_checked_in_android_launcher_icons():
     pubspec = (TEMPLATE / "pubspec.yaml").read_text(encoding="utf-8")
     assert "android: false" in pubspec
-    assert "adaptive_icon_background: '#FF4F23'" in pubspec
+    assert "adaptive_icon_background: '#FF4D00'" in pubspec
 
     manifest = (
         TEMPLATE / "android/app/src/main/AndroidManifest.xml"

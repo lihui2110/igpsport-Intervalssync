@@ -1,4 +1,4 @@
-"""主同步页面：连接状态、置顶日志、统计、主操作和线程安全同步。"""
+"""主同步页面：连接状态、固定高度日志、统计、主操作和线程安全同步。"""
 
 from __future__ import annotations
 
@@ -16,13 +16,14 @@ from ..igpsport.workout import upload_workouts as igp_upload_workouts
 from . import config as config_module
 from . import localization
 from . import secrets as secrets_module
+from . import sync_log
 from . import sync_tasks
 from . import theme
 
 # A page can be rebuilt while a job is still running. Keep a process-wide
 # guard so a second sync cannot start in that window either.
 _SYNC_LOCK = threading.Lock()
-_MAX_LOG_ENTRIES = 200
+_LOG_HEIGHT = 190
 
 
 @dataclass
@@ -31,6 +32,7 @@ class SyncViewHandle:
 
     control: ft.Control
     refresh_connections: Callable[[bool, bool], None]
+    logs: sync_log.SyncLogStore
 
 
 def _stage_title(stage: str) -> str:
@@ -61,8 +63,6 @@ def build_sync_view(
     igpsport_connected: bool = False,
     intervals_connected: bool = False,
 ) -> SyncViewHandle:
-    mobile = theme.is_mobile(page)
-
     # ------------------------------------------------------------------ #
     # Connection status card (two platform halves in one rounded surface)
     # ------------------------------------------------------------------ #
@@ -161,13 +161,16 @@ def build_sync_view(
         _set_one_connection(intervals_dot, intervals_status, intervals)
 
     # ------------------------------------------------------------------ #
-    # Log panel — expanded by default, newest first, bounded height
+    # Log panel — fixed height, chronological, auto-scroll to newest bottom
     # ------------------------------------------------------------------ #
+    log_history = sync_log.SyncLogStore()
     log = ft.ListView(
         key="sync-log-list",
         spacing=8,
-        height=190 if mobile else 250,
+        height=_LOG_HEIGHT,
         expand=False,
+        auto_scroll=True,
+        auto_scroll_animation=0,
         padding=ft.Padding(0, 0, 0, 0),
     )
     log_has_entries = False
@@ -191,6 +194,7 @@ def build_sync_view(
 
     def _append_empty_log() -> None:
         nonlocal log_has_entries
+        log_history.clear()
         log.controls.clear()
         log.controls.append(
             ft.Text(
@@ -208,17 +212,17 @@ def build_sync_view(
         nonlocal log_has_entries
         message = localization.localize_sync_message(message)
         kind_color = _log_message_color(message)
+        record = log_history.append(message)
         if not log_has_entries:
             log.controls.clear()
             log_has_entries = True
-        log.controls.insert(
-            0,
+        log.controls.append(
             ft.Row(
                 spacing=10,
                 vertical_alignment=ft.CrossAxisAlignment.START,
                 controls=[
                     ft.Text(
-                        datetime.now().strftime("%H:%M:%S"),
+                        record.timestamp,
                         size=11,
                         color=ft.Colors.ON_SURFACE_VARIANT,
                         width=55,
@@ -234,8 +238,9 @@ def build_sync_view(
                 ],
             ),
         )
-        del log.controls[_MAX_LOG_ENTRIES:]
-        log_count_text.value = f"{len(log.controls)} 条"
+        if len(log.controls) > log_history.visible_limit:
+            del log.controls[: len(log.controls) - log_history.visible_limit]
+        log_count_text.value = f"{len(log_history)} 条"
         page.update()
 
     log_body = ft.Container(
@@ -300,34 +305,37 @@ def build_sync_view(
         ],
     )
     # ------------------------------------------------------------------ #
-    # Progress (visible only while a sync is running)
+    # Progress strip — fixed height so starting/finishing never shifts layout
     # ------------------------------------------------------------------ #
     progress_bar = ft.ProgressBar(
-        value=None,
+        key="sync-progress-bar",
+        value=0,
         color=theme.BRAND_ORANGE,
         bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
         bar_height=4,
         border_radius=2,
+        visible=False,
     )
     progress_stage = ft.Text(
-        "",
+        "就绪",
         size=12,
         weight=ft.FontWeight.W_600,
         color=ft.Colors.ON_SURFACE,
     )
     progress_detail = ft.Text(
-        "",
+        "点击下方按钮开始同步",
         size=11,
         color=ft.Colors.ON_SURFACE_VARIANT,
-        max_lines=2,
+        max_lines=1,
         overflow=ft.TextOverflow.ELLIPSIS,
     )
     progress_area = ft.Container(
         key="sync-progress",
-        visible=False,
+        height=48,
         padding=ft.Padding(0, 0, 0, 0),
         content=ft.Column(
             spacing=5,
+            alignment=ft.MainAxisAlignment.CENTER,
             controls=[progress_stage, progress_detail, progress_bar],
         ),
     )
@@ -614,15 +622,18 @@ def build_sync_view(
     def _prepare_ui(stage_text: str) -> None:
         progress_stage.value = stage_text
         progress_detail.value = ""
-        progress_area.visible = True
+        progress_bar.value = None
+        progress_bar.visible = True
         workout_hint.visible = False
         set_buttons_enabled(False)
         page.update()
 
     def _finish_ui() -> None:
         try:
-            progress_area.visible = False
-            progress_bar.value = None
+            progress_stage.value = "就绪"
+            progress_detail.value = "点击下方按钮开始同步"
+            progress_bar.value = 0
+            progress_bar.visible = False
             set_buttons_enabled(True)
             page.update()
         finally:
@@ -903,4 +914,5 @@ def build_sync_view(
     return SyncViewHandle(
         control=control,
         refresh_connections=refresh_connections,
+        logs=log_history,
     )

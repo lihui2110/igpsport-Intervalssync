@@ -13,9 +13,9 @@ import flet as ft
 # Official iGPSPORT Ride Android app icon background color (255, 79, 35).
 # Use this exact orange for the new brand icon, primary CTA, selected Dock item
 # and progress accents in both themes.
-BRAND_ORANGE = "#FF4F23"
-BRAND_ORANGE_HOVER = "#F0461B"
-BRAND_ORANGE_PRESSED = "#DD3E15"
+BRAND_ORANGE = "#FF4D00"
+BRAND_ORANGE_HOVER = "#F74500"
+BRAND_ORANGE_PRESSED = "#E03C00"
 ON_BRAND = "#FFFFFF"
 # Secondary platform identity color (Intervals.icu). Kept separate from the
 # iGPSPORT brand orange used for the CTA and selected navigation.
