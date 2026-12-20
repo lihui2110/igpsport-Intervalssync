@@ -1,0 +1,84 @@
+[project]
+name = "intervalssync"
+# The release workflow still stamps the git tag into package builds. This is
+# the runtime baseline for branch and manual APK builds.
+version = "1.1.0"
+description = "iGPSPORT 与 intervals.icu 双向同步助手"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    # Pin exact: `flet build` resolves deps from pyproject (not uv.lock). A
+    # newer Python `flet` with an older Flutter client (or vice versa) breaks
+    # the wire protocol and the packaged app stays on a black screen.
+    "flet==0.86.1",
+    "flet-secure-storage==0.86.1",
+    "platformdirs>=4.0",
+    "requests>=2.33.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/lihui2110/intervalssync"
+Repository = "https://github.com/lihui2110/intervalssync"
+Issues = "https://github.com/lihui2110/intervalssync/issues"
+
+[project.scripts]
+intervalssync = "intervalssync.cli:main"
+
+[project.gui-scripts]
+intervalssync-gui = "intervalssync.gui.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/intervalssync"]
+
+[tool.flet]
+# Used by `flet build`. The product name shown to end users.
+product = "iGPSPORT同步助手"
+# Name of the APK/executable on disk (without extension).
+artifact = "iGPSPORT同步助手"
+company = "lihui2110"
+# Reverse-DNS app identifier (Android package / iOS bundle id). No hyphens
+# allowed in the segments. Change if you fork.
+bundle_id = "app.intervalssync.igpsport"
+
+# Android builds use the same ARM64 Legacy clean package that was validated
+# at 39,143,710 bytes on the size-experiment branch.
+[tool.flet.android]
+target_arch = ["arm64-v8a"]
+
+# Never package the build host's virtual environment, VCS metadata, tests,
+# docs, or repository tooling into the Python application archive. The build
+# workflow also passes the verified Legacy Packaging template.
+[tool.flet.android.app]
+exclude = [
+    ".venv",
+    ".git",
+    ".github",
+    ".pytest_cache",
+    ".env",
+    ".env.example",
+    "tests",
+    "docs",
+    "uv.lock",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    ".gitignore",
+    ".python-version",
+]
+
+# Android permissions baked into AndroidManifest.xml by `flet build apk`.
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true

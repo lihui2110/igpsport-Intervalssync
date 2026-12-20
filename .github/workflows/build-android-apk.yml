@@ -1,0 +1,305 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/new-ui-rebrand
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      # flet-build-action v1 verifies the toolchain with
+      # `flet --version --json`, but does not install the matching flet-cli
+      # package that Flet 0.86.1 requires for that command. Pre-install it in
+      # the project environment without changing pyproject.toml or uv.lock.
+      - name: Set up uv for Flet CLI bootstrap
+        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          python-version: "3.13"
+
+      - name: Install matching Flet CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --frozen
+          flet_version=$(uv run python -c \
+            'import importlib.metadata as metadata; print(metadata.version("flet"))')
+          flet_python=$(uv run python -c \
+            'import sys; print(sys.executable)')
+          uv pip install --python "${flet_python}" "flet-cli==${flet_version}"
+          uv run flet --version --json
+
+      - name: Run offline test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run pytest -q
+
+      - name: Build Android APK with Flet
+        id: build
+        uses: flet-dev/flet-build-action@v1
+        with:
+          target: apk
+          # Match the project's .python-version / requires-python (3.13).
+          runner-python-version: "3.13"
+          bundled-python-version: "3.13"
+          build-number: ${{ github.run_number }}
+          extra-args: --template .github/flet-build-template-legacy-0861
+          cache: true
+
+      - name: Verify APK output and archive contents
+        shell: bash
+        env:
+          APK_OUTPUT_PATH: ${{ steps.build.outputs.output-path }}
+          APK_ARCHIVE_PATH: ${{ steps.build.outputs.archive-path }}
+        run: |
+          set -euo pipefail
+
+          echo "Flet raw output directory: ${APK_OUTPUT_PATH}"
+          echo "Flet archive: ${APK_ARCHIVE_PATH}"
+
+          if [ ! -d "${APK_OUTPUT_PATH}" ]; then
+            echo "::error::Flet APK output directory does not exist: ${APK_OUTPUT_PATH}"
+            exit 1
+          fi
+          if [ ! -s "${APK_ARCHIVE_PATH}" ]; then
+            echo "::error::Flet APK archive is missing or empty: ${APK_ARCHIVE_PATH}"
+            exit 1
+          fi
+
+          mapfile -t apk_files < <(
+            find "${APK_OUTPUT_PATH}" -type f -name '*.apk' -size +0c | sort
+          )
+          if [ "${#apk_files[@]}" -eq 0 ]; then
+            echo "::error::No non-empty .apk file was found in ${APK_OUTPUT_PATH}"
+            find "${APK_OUTPUT_PATH}" -maxdepth 4 -type f \
+              -printf '%p (%s bytes)\n' | sort | head -100
+            exit 1
+          fi
+
+          mapfile -t archive_entries < <(unzip -Z1 "${APK_ARCHIVE_PATH}")
+          archive_has_apk=0
+          for entry in "${archive_entries[@]}"; do
+            if [[ "${entry}" == *.apk ]]; then
+              archive_has_apk=1
+            fi
+          done
+          if [ "${archive_has_apk}" -ne 1 ]; then
+            echo "::error::The Flet archive does not contain an .apk file: ${APK_ARCHIVE_PATH}"
+            exit 1
+          fi
+
+          {
+            echo "## Android APK build"
+            echo
+            echo "- Raw build output: \`${APK_OUTPUT_PATH}\`"
+            echo "- Official Flet archive: \`${APK_ARCHIVE_PATH}\`"
+            echo "- Archive contains an APK: yes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for apk in "${apk_files[@]}"; do
+            size=$(stat -c%s "${apk}")
+            sha256=$(sha256sum "${apk}" | awk '{print $1}')
+            if [ "$(basename "${apk}")" != "iGPSPORT同步助手.apk" ]; then
+              echo "::error::Unexpected APK filename: ${apk}"
+              exit 1
+            fi
+            if ! unzip -Z1 "${apk}" | grep -qx 'AndroidManifest.xml'; then
+              echo "::error::${apk} does not contain AndroidManifest.xml"
+              exit 1
+            fi
+
+            # Guard the verified ARM64 Legacy clean packaging contract:
+            # only arm64-v8a, compressed native libraries, no .venv/.git/
+            # tests/docs/.github inside the Python application archive.
+            python3 .github/scripts/apk_probe.py "${apk}" \
+              --expect-abi arm64-v8a \
+              --expect-so-mode deflated \
+              --expect-clean
+
+            aapt_bin=""
+            for candidate in \
+              /usr/local/lib/android/sdk/build-tools/*/aapt \
+              "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt \
+              "${HOME}"/Android/sdk/build-tools/*/aapt; do
+              if [ -x "${candidate}" ]; then
+                aapt_bin="${candidate}"
+                break
+              fi
+            done
+            if [ -z "${aapt_bin}" ]; then
+              echo "::error::aapt was not found; cannot verify APK metadata"
+              exit 1
+            fi
+
+            expected_version=$(python3 -c \
+              'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+            badging_output="$("${aapt_bin}" dump badging "${apk}")"
+            permissions_output="$("${aapt_bin}" dump permissions "${apk}")"
+            resources_output="$("${aapt_bin}" dump resources "${apk}")"
+
+            if ! grep -qF "package: name='app.intervalssync.igpsport'" \
+              <<<"${badging_output}"; then
+              echo "::error::Unexpected Android package name in ${apk}"
+              printf '%s\n' "${badging_output}" | head -10
+              exit 1
+            fi
+            if ! grep -qF "versionName='${expected_version}'" \
+              <<<"${badging_output}"; then
+              echo "::error::Unexpected versionName in ${apk}; expected ${expected_version}"
+              printf '%s\n' "${badging_output}" | head -10
+              exit 1
+            fi
+            if ! grep -qF "iGPSPORT同步助手" <<<"${badging_output}"; then
+              echo "::error::Application label is not iGPSPORT同步助手 in ${apk}"
+              printf '%s\n' "${badging_output}" | grep '^application-label' || true
+              exit 1
+            fi
+            for icon_resource in \
+              mipmap/ic_launcher \
+              drawable/ic_launcher_foreground \
+              drawable/ic_launcher_monochrome; do
+              if ! grep -qF "${icon_resource}" <<<"${resources_output}"; then
+                echo "::error::Required custom icon resource missing: ${icon_resource}"
+                exit 1
+              fi
+            done
+            for forbidden_permission in \
+              android.permission.MANAGE_EXTERNAL_STORAGE \
+              android.permission.READ_EXTERNAL_STORAGE \
+              android.permission.WRITE_EXTERNAL_STORAGE; do
+              if grep -qF "${forbidden_permission}" <<<"${permissions_output}"; then
+                echo "::error::Unexpected permission ${forbidden_permission} in ${apk}"
+                exit 1
+              fi
+            done
+
+            echo "APK: ${apk}"
+            echo "APK size: ${size} bytes"
+            echo "APK SHA256: ${sha256}"
+            echo "Package: app.intervalssync.igpsport"
+            echo "Application label: iGPSPORT同步助手"
+            echo "Version: ${expected_version}"
+            echo "Permissions:"
+            printf '%s\n' "${permissions_output}"
+            {
+              echo "- APK: \`${apk}\`"
+              echo "- APK size: ${size} bytes"
+              echo "- APK SHA256: \`${sha256}\`"
+              echo "- Package: \`app.intervalssync.igpsport\`"
+              echo "- Application label: \`iGPSPORT同步助手\`"
+              echo "- Version: \`${expected_version}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          echo "Files inside ${APK_ARCHIVE_PATH}:"
+          printf '%s\n' "${archive_entries[@]}"
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: intervalssync-android-apk
+          # Keep both the official Flet archive and the raw APK files. GitHub's
+          # artifact is itself a ZIP; the raw .apk inside it is the build output.
+          path: |
+            ${{ steps.build.outputs.output-path }}/**/*.apk
+            ${{ steps.build.outputs.output-path }}/**/*.apk.sha1
+            ${{ steps.build.outputs.archive-path }}
+          archive: true
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-prerelease:
+    name: Publish branch prerelease
+    needs: build-apk
+    if: github.ref == 'refs/heads/feature/new-ui-rebrand'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out build commit
+        uses: actions/checkout@v6
+
+      - name: Download built APK
+        uses: actions/download-artifact@v8
+        with:
+          name: intervalssync-android-apk
+          path: release-assets
+
+      - name: Prepare prerelease APK and checksum
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apk_files < <(
+            find release-assets -type f -name '*.apk' -size +0c | sort
+          )
+          if [ "${#apk_files[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one APK in the downloaded artifact"
+            printf '%s\n' "${apk_files[@]}"
+            exit 1
+          fi
+
+          version=$(python3 -c \
+            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          apk_name="iGPSPORT同步助手-${version}-new-ui-build-${GITHUB_RUN_NUMBER}.apk"
+          tag="new-ui-rebrand-${version}-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p publish
+          cp "${apk_files[0]}" "publish/${apk_name}"
+          sha256sum "publish/${apk_name}" > "publish/${apk_name}.sha256"
+
+          sha=$(sha256sum "publish/${apk_name}" | awk '{print $1}')
+          size=$(stat -c%s "publish/${apk_name}")
+          cat > release-notes.md <<EOF
+          ## iGPSPORT同步助手 ${version} — 新 UI 构建
+
+          - 分支：\`${GITHUB_REF_NAME}\`
+          - 提交：\`${GITHUB_SHA}\`
+          - Android 包名：\`app.intervalssync.igpsport\`
+          - 版本：\`${version}\`
+          - 架构：ARM64（arm64-v8a）
+          - 打包：Legacy Packaging，已排除 \`.venv/.git/.github/tests/docs\`
+          - APK：\`${apk_name}\`
+          - 大小：${size} 字节
+          - SHA256：\`${sha}\`
+
+          这是由 \`feature/new-ui-rebrand\` 分支构建产生的预发布版本，不会覆盖现有正式版或 APK 体积实验版本。
+          EOF
+
+          {
+            echo "tag=${tag}"
+            echo "apk_name=${apk_name}"
+            echo "sha=${sha}"
+            echo "size=${size}"
+            echo "version=${version}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_url=$(gh release create \
+            "${{ steps.prepare.outputs.tag }}" \
+            "publish/${{ steps.prepare.outputs.apk_name }}" \
+            "publish/${{ steps.prepare.outputs.apk_name }}.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "iGPSPORT同步助手 ${{ steps.prepare.outputs.version }} 新 UI 构建" \
+            --notes-file release-notes.md \
+            --prerelease)
+          echo "Release URL: ${release_url}" | tee -a "$GITHUB_STEP_SUMMARY"
