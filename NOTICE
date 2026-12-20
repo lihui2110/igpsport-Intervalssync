@@ -1,0 +1,50 @@
+iGPSPORT同步助手
+================
+
+This repository is an independent, unofficial third-party project. It is not
+affiliated with, sponsored by, or endorsed by iGPSPORT, Intervals.icu, or their
+respective owners. Product names and trademarks belong to their respective
+owners.
+
+Original project and license
+----------------------------
+
+The source code in this repository is based on the MIT-licensed project
+"intervalssync" by Jorge Silva:
+
+    https://github.com/jorge-huxley/intervalssync
+
+The original MIT license text is retained verbatim in the LICENSE file:
+
+    MIT License
+
+    Copyright (c) 2026 Jorge Silva
+
+The independent repository lihui2110/igpsport-Intervalssync was created by
+importing validated source code and contains further modifications. The
+original copyright and license notice must be preserved in copies and
+substantial portions of the software.
+
+Reference projects
+------------------
+
+The original project and this migration also reference the following projects:
+
+- kamikadzem22/igpsport-unoffical-api
+  https://github.com/kamikadzem22/igpsport-unoffical-api
+- simple4wan/ride-sync
+  https://github.com/simple4wan/ride-sync
+
+Third-party runtime dependencies
+--------------------------------
+
+Dependency versions are pinned in pyproject.toml and uv.lock. The main runtime
+components are:
+
+- Flet / flet-cli / flet-web (0.86.1) — https://flet.dev
+- flet-secure-storage (0.86.1)
+- platformdirs — https://github.com/platformdirs/platformdirs
+- requests — https://requests.readthedocs.io
+
+Android builds use Flet Build Action, Flutter, the Android SDK/NDK, and Python
+3.13. Those components remain under their own licenses and copyright notices.

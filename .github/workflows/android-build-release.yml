@@ -1,26 +1,43 @@
-name: Build Android APK
+name: Android Build and Release
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - feature/new-ui-rebrand
+      - main
+    tags:
+      - "v*"
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-apk:
-    name: Build Android APK
+    name: Test and build Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      signing: ${{ steps.signing.outputs.mode }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      - name: Verify release tag matches project version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c \
+            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match pyproject version v${version}"
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches project version ${version}."
 
       # flet-build-action v1 verifies the toolchain with
       # `flet --version --json`, but does not install the matching flet-cli
@@ -42,6 +59,39 @@ jobs:
             'import sys; print(sys.executable)')
           uv pip install --python "${flet_python}" "flet-cli==${flet_version}"
           uv run flet --version --json
+
+      # Stable signing is optional. Without KEYSTORE_BASE64 the Flet build
+      # falls back to the Android debug key; release notes make that explicit
+      # instead of presenting a debug-signed APK as a stable release key.
+      - name: Configure APK signing
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64}" ]; then
+            if [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASSWORD}" ]; then
+              echo "::error::KEYSTORE_BASE64 is set but KEYSTORE_PASSWORD, KEY_ALIAS or KEY_PASSWORD is missing."
+              exit 1
+            fi
+            echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            chmod 600 "${RUNNER_TEMP}/release.jks"
+            {
+              echo "FLET_ANDROID_SIGNING_KEY_STORE=${RUNNER_TEMP}/release.jks"
+              echo "FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD=${KEYSTORE_PASSWORD}"
+              echo "FLET_ANDROID_SIGNING_KEY_PASSWORD=${KEY_PASSWORD}"
+              echo "FLET_ANDROID_SIGNING_KEY_ALIAS=${KEY_ALIAS}"
+            } >> "$GITHUB_ENV"
+            echo "mode=stable" >> "$GITHUB_OUTPUT"
+            echo "Stable release signing configured."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::No KEYSTORE_BASE64 secret configured. The APK will be debug-signed and is not suitable as a long-term upgradeable release."
+          fi
 
       - name: Run offline test suite
         shell: bash
@@ -111,6 +161,9 @@ jobs:
             echo "- Archive contains an APK: yes"
           } >> "$GITHUB_STEP_SUMMARY"
 
+          expected_version=$(python3 -c \
+            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+
           for apk in "${apk_files[@]}"; do
             size=$(stat -c%s "${apk}")
             sha256=$(sha256sum "${apk}" | awk '{print $1}')
@@ -146,8 +199,6 @@ jobs:
               exit 1
             fi
 
-            expected_version=$(python3 -c \
-              'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
             badging_output="$("${aapt_bin}" dump badging "${apk}")"
             permissions_output="$("${aapt_bin}" dump permissions "${apk}")"
             resources_output="$("${aapt_bin}" dump resources "${apk}")"
@@ -209,6 +260,39 @@ jobs:
           echo "Files inside ${APK_ARCHIVE_PATH}:"
           printf '%s\n' "${archive_entries[@]}"
 
+      - name: Inspect APK signing certificate
+        shell: bash
+        env:
+          APK_OUTPUT_PATH: ${{ steps.build.outputs.output-path }}
+        run: |
+          set -euo pipefail
+          apk=$(find "${APK_OUTPUT_PATH}" -type f -name '*.apk' -size +0c | sort | head -1)
+          apksigner_bin=""
+          for candidate in \
+            /usr/local/lib/android/sdk/build-tools/*/apksigner \
+            "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner \
+            "${HOME}"/Android/sdk/build-tools/*/apksigner; do
+            if [ -x "${candidate}" ]; then
+              apksigner_bin="${candidate}"
+              break
+            fi
+          done
+          if [ -z "${apksigner_bin}" ]; then
+            echo "apksigner not found; signing certificate was not inspected." \
+              | tee apk-signing.txt
+            echo "::warning::apksigner not found; signing certificate was not inspected."
+          else
+            "${apksigner_bin}" verify --verbose --print-certs "${apk}" \
+              | tee apk-signing.txt
+            {
+              echo "## APK signing certificate"
+              echo
+              echo '```'
+              cat apk-signing.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -219,19 +303,20 @@ jobs:
             ${{ steps.build.outputs.output-path }}/**/*.apk
             ${{ steps.build.outputs.output-path }}/**/*.apk.sha1
             ${{ steps.build.outputs.archive-path }}
+            apk-signing.txt
           archive: true
           if-no-files-found: error
           retention-days: 14
 
-  publish-prerelease:
-    name: Publish branch prerelease
+  release:
+    name: Publish versioned GitHub Release
     needs: build-apk
-    if: github.ref == 'refs/heads/feature/new-ui-rebrand'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Check out build commit
+      - name: Check out release commit
         uses: actions/checkout@v6
 
       - name: Download built APK
@@ -240,11 +325,21 @@ jobs:
           name: intervalssync-android-apk
           path: release-assets
 
-      - name: Prepare prerelease APK and checksum
+      - name: Prepare release APK and checksum
         id: prepare
         shell: bash
+        env:
+          SIGNING_MODE: ${{ needs.build-apk.outputs.signing }}
         run: |
           set -euo pipefail
+          version=$(python3 -c \
+            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          tag="${GITHUB_REF_NAME}"
+          if [ "${tag}" != "v${version}" ]; then
+            echo "::error::Tag ${tag} does not match pyproject version v${version}"
+            exit 1
+          fi
+
           mapfile -t apk_files < <(
             find release-assets -type f -name '*.apk' -size +0c | sort
           )
@@ -254,52 +349,104 @@ jobs:
             exit 1
           fi
 
-          version=$(python3 -c \
-            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          apk_name="iGPSPORT同步助手-${version}-new-ui-build-${GITHUB_RUN_NUMBER}.apk"
-          tag="new-ui-rebrand-${version}-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          apk_name="igpsport-Intervalssync-${version}-arm64.apk"
           mkdir -p publish
           cp "${apk_files[0]}" "publish/${apk_name}"
-          sha256sum "publish/${apk_name}" > "publish/${apk_name}.sha256"
-
+          (cd publish && sha256sum "${apk_name}" > "${apk_name}.sha256")
           sha=$(sha256sum "publish/${apk_name}" | awk '{print $1}')
           size=$(stat -c%s "publish/${apk_name}")
-          cat > release-notes.md <<EOF
-          ## iGPSPORT同步助手 ${version} — 新 UI 构建
 
-          - 分支：\`${GITHUB_REF_NAME}\`
+          if [ "${SIGNING_MODE}" = "stable" ]; then
+            signing_desc="稳定签名（已配置 GitHub Secrets）"
+          else
+            signing_desc="调试签名（未配置稳定签名 Secrets；仅用于验证，长期升级前需配置稳定签名）"
+          fi
+
+          signer_dn="未获取"
+          signing_file=$(find release-assets -type f -name 'apk-signing.txt' | head -1 || true)
+          if [ -n "${signing_file}" ]; then
+            signer_dn=$(grep -m1 'Signer #1 certificate DN:' "${signing_file}" \
+              | sed 's/^.*DN: //' || true)
+            if [ -z "${signer_dn}" ]; then
+              signer_dn="未获取"
+            fi
+          fi
+
+          notes_file="docs/release-notes/${tag}.md"
+          if [ -f "${notes_file}" ]; then
+            cat "${notes_file}" > release-notes.md
+          else
+            cat > release-notes.md <<EOF
+          # iGPSPORT同步助手 ${version}
+
+          本次版本由标签 \`${tag}\` 自动构建。
+          EOF
+          fi
+          cat >> release-notes.md <<EOF
+
+          ## 构建信息
+
+          - 版本：\`${version}\`
+          - Git 标签：\`${tag}\`
           - 提交：\`${GITHUB_SHA}\`
           - Android 包名：\`app.intervalssync.igpsport\`
-          - 版本：\`${version}\`
-          - 架构：ARM64（arm64-v8a）
-          - 打包：Legacy Packaging，已排除 \`.venv/.git/.github/tests/docs\`
+          - 应用名：\`iGPSPORT同步助手\`
+          - 架构：\`arm64-v8a\`
+          - 打包：Legacy Packaging；APK 内部不含 \`.venv/.git/.github/tests/docs\`
+          - 签名：${signing_desc}
+          - 签名证书：\`${signer_dn}\`
           - APK：\`${apk_name}\`
           - 大小：${size} 字节
           - SHA256：\`${sha}\`
 
-          这是由 \`feature/new-ui-rebrand\` 分支构建产生的预发布版本，不会覆盖现有正式版或 APK 体积实验版本。
+          下载后可在终端校验：
+
+          \`\`\`bash
+          sha256sum -c ${apk_name}.sha256
+          \`\`\`
           EOF
 
           {
             echo "tag=${tag}"
+            echo "version=${version}"
             echo "apk_name=${apk_name}"
             echo "sha=${sha}"
             echo "size=${size}"
-            echo "version=${version}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub prerelease
+      - name: Publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          release_url=$(gh release create \
-            "${{ steps.prepare.outputs.tag }}" \
-            "publish/${{ steps.prepare.outputs.apk_name }}" \
-            "publish/${{ steps.prepare.outputs.apk_name }}.sha256" \
-            --target "$GITHUB_SHA" \
-            --title "iGPSPORT同步助手 ${{ steps.prepare.outputs.version }} 新 UI 构建" \
-            --notes-file release-notes.md \
-            --prerelease)
-          echo "Release URL: ${release_url}" | tee -a "$GITHUB_STEP_SUMMARY"
+          title="iGPSPORT同步助手 ${VERSION}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            is_draft=$(gh release view "${TAG}" --json isDraft --jq .isDraft)
+            if [ "${is_draft}" != "true" ]; then
+              echo "::error::Release ${TAG} already exists and is published; refusing to overwrite its assets."
+              exit 1
+            fi
+            echo "Resuming draft release ${TAG}."
+            gh release upload "${TAG}" publish/* --clobber
+            gh release edit "${TAG}" --draft=false --latest --title "${title}" \
+              --notes-file release-notes.md
+          else
+            echo "Creating draft release ${TAG}."
+            gh release create "${TAG}" --draft --verify-tag \
+              --title "${title}" --notes-file release-notes.md
+            gh release upload "${TAG}" publish/* --clobber
+            gh release edit "${TAG}" --draft=false --latest
+          fi
+
+          release_url=$(gh release view "${TAG}" --json url --jq .url)
+          {
+            echo "## GitHub Release"
+            echo
+            echo "- Tag: \`${TAG}\`"
+            echo "- URL: ${release_url}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Release URL: ${release_url}"

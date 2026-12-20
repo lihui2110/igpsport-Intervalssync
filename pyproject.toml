@@ -1,7 +1,7 @@
 [project]
 name = "intervalssync"
-# The release workflow still stamps the git tag into package builds. This is
-# the runtime baseline for branch and manual APK builds.
+# This is the single source of truth for the version. Version tags must match
+# it (for example, v1.1.0); the Android workflow verifies that before building.
 version = "1.1.0"
 description = "iGPSPORT 与 intervals.icu 双向同步助手"
 readme = "README.md"
@@ -19,9 +19,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/lihui2110/intervalssync"
-Repository = "https://github.com/lihui2110/intervalssync"
-Issues = "https://github.com/lihui2110/intervalssync/issues"
+Homepage = "https://github.com/lihui2110/igpsport-Intervalssync"
+Repository = "https://github.com/lihui2110/igpsport-Intervalssync"
+Issues = "https://github.com/lihui2110/igpsport-Intervalssync/issues"
 
 [project.scripts]
 intervalssync = "intervalssync.cli:main"
@@ -53,8 +53,7 @@ company = "lihui2110"
 # allowed in the segments. Change if you fork.
 bundle_id = "app.intervalssync.igpsport"
 
-# Android builds use the same ARM64 Legacy clean package that was validated
-# at 39,143,710 bytes on the size-experiment branch.
+# Android builds use the verified ARM64 Legacy clean packaging configuration.
 [tool.flet.android]
 target_arch = ["arm64-v8a"]
 

@@ -33,6 +33,12 @@ def test_branding_package_and_artifact_identity():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "1.1.0" in readme
     assert "app.intervalssync.igpsport" in readme
+    assert "https://github.com/lihui2110/igpsport-Intervalssync" in readme
+    assert "非官方第三方工具" in readme
+    assert "固定高度同步日志" in readme
+    assert "igpsport-Intervalssync-1.1.0-arm64.apk" in readme
+    assert "最新日志优先" not in readme
+    assert "https://github.com/lihui2110/intervalssync/releases" not in readme
 
 
 def test_android_permissions_are_minimal():
@@ -56,7 +62,7 @@ def test_arm64_legacy_clean_build_config_is_preserved():
     assert "useLegacyPackaging = true" in template.read_text(encoding="utf-8")
 
     workflow = (
-        ROOT / ".github/workflows/build-android-apk.yml"
+        ROOT / ".github/workflows/android-build-release.yml"
     ).read_text(encoding="utf-8")
     assert "extra-args: --template .github/flet-build-template-legacy-0861" in workflow
     assert "apk_probe.py" in workflow
@@ -139,22 +145,37 @@ def test_no_sponsor_config_or_obsolete_screenshots_remain():
     assert not (ROOT / "docs/img").exists()
 
 
-def test_android_workflow_targets_rebrand_branch_and_new_identity():
+def test_android_workflow_builds_on_main_and_publishes_only_version_tags():
     workflow = (
-        ROOT / ".github/workflows/build-android-apk.yml"
+        ROOT / ".github/workflows/android-build-release.yml"
     ).read_text(encoding="utf-8")
-    assert "feature/new-ui-rebrand" in workflow
+    assert "workflow_dispatch:" in workflow
+    assert "branches:" in workflow
+    assert "main" in workflow
+    assert 'tags:' in workflow
+    assert '"v*"' in workflow
+    assert "startsWith(github.ref, 'refs/tags/v')" in workflow
     assert "flet-dev/flet-build-action@v1" in workflow
     assert "app.intervalssync.igpsport" in workflow
     assert "iGPSPORT同步助手" in workflow
     assert "versionName" in workflow
     assert "intervalssync-android-apk" in workflow
     assert "uv run pytest -q" in workflow
-    assert "publish-prerelease" in workflow
     assert "gh release create" in workflow
-    assert "--prerelease" in workflow
-    assert "GITHUB_RUN_ATTEMPT" in workflow
-    assert "--clobber" not in workflow
+    assert "gh release upload" in workflow
+    assert "--draft" in workflow
+    assert "--prerelease" not in workflow
+    assert "feature/new-ui-rebrand" not in workflow
+    assert "KEYSTORE_BASE64" in workflow
+    assert "secrets.KEYSTORE_PASSWORD" in workflow
+    assert "secrets.KEY_ALIAS" in workflow
+    assert "secrets.KEY_PASSWORD" in workflow
+    assert "refusing to overwrite" in workflow
+
+    # The old fork's tag workflow would otherwise publish a second, desktop /
+    # Python release for the same tag and use the legacy signing secret names.
+    assert not (ROOT / ".github/workflows/build-android-apk.yml").exists()
+    assert not (ROOT / ".github/workflows/release.yml").exists()
 
 
 def test_legacy_android_package_has_no_runtime_or_build_references():
@@ -173,3 +194,8 @@ def test_legacy_android_package_has_no_runtime_or_build_references():
 def test_license_is_retained():
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     assert "MIT License" in license_text
+    assert "Copyright (c) 2026 Jorge Silva" in license_text
+
+    notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "jorge-huxley/intervalssync" in notice
+    assert "Copyright (c) 2026 Jorge Silva" in notice
