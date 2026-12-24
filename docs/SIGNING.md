@@ -31,6 +31,19 @@
 
 结论：**原始 Keystore 目前不可得**。需要用户提供当前已安装 APK 或原始 Keystore/证书指纹；如果当前安装包也是 debug 签名，必须提供**同一份原始 debug 密钥**，否则无法无损覆盖安装。
 
+### 已确认的 APK 签名证书（均为 debug）
+
+以下证书来自已构建的 APK；它们都**不是可用于长期正式发布的稳定密钥**：
+
+| APK | 签名证书 DN | 证书 SHA-256 |
+| --- | --- | --- |
+| 新仓库 `v1.1.0` Release APK | `C=US, O=Android, CN=Android Debug` | `b3865bd5d01dcedd3d8e0b8cc6d72a5145d5033e7acf017b3e5804c0c9cec591` |
+| 旧仓库 `new-ui-rebrand` build 7 预览 APK | `C=US, O=Android, CN=Android Debug` | `346664a687e675f615e0625cd064ce68c11998a1614b4e82b3367719863c48ce` |
+| 1.2.0 手动 CI debug 构建（run 51595647308） | `C=US, O=Android, CN=Android Debug` | `e28f464b5fbc38d24143e50873ffa3ab664e91bb38fba770d8b89a5e9cbc27b5` |
+| 1.2.0 手动 CI debug 构建（run 51592990779） | `C=US, O=Android, CN=Android Debug` | `aa4ef257424b536f96fdd9b5ad800b66abf4426be66fa05a20d7ce7b67dd46bb` |
+
+如果当前手机安装的 APK 的签名证书等于上表某一项，仍然需要提供该 APK 对应的**同一份原始 keystore 文件及密码/别名**；不能用新生成的 debug 证书替换。1.2.0 的 CI debug 证书是临时生成的，不能用于后续覆盖升级。
+
 ## 签名 Secrets
 
 在仓库的 **Settings → Secrets and variables → Actions** 中配置：
