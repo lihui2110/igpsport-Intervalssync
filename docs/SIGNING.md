@@ -20,6 +20,17 @@
 - 不要求用户卸载现有应用；
 - 不发布 `v1.2.0` 正式 Release。
 
+### 已核查范围
+
+- 本机 `/sdcard/Download`、`/sdcard/Documents`、`/root`、`/tmp`、`/root/.android`、`/root/.flet`：没有找到原始 Keystore；仅发现单元测试生成的临时假 keystore 和签名指纹文本。
+- 当前仓库 Git 全部历史（包括旧仓库远端分支）：没有 Keystore 文件。
+- 新仓库 GitHub Actions Secrets：没有签名相关 Secret。
+- 新仓库 GitHub Actions Artifacts：没有 Keystore/签名材料 Artifact。
+- 旧仓库 `lihui2110/intervalssync` 的 Release：只有 `Pre-release` 的 debug/预览 APK，没有正式签名密钥或 Keystore 附件。
+- 新仓库已发布的 `v1.1.0` APK：本身是 debug 签名，不能据此恢复正式密钥。
+
+结论：**原始 Keystore 目前不可得**。需要用户提供当前已安装 APK 或原始 Keystore/证书指纹；如果当前安装包也是 debug 签名，必须提供**同一份原始 debug 密钥**，否则无法无损覆盖安装。
+
 ## 签名 Secrets
 
 在仓库的 **Settings → Secrets and variables → Actions** 中配置：
