@@ -153,11 +153,12 @@ sha256sum -c igpsport-Intervalssync-1.2.0-arm64.apk.sha256
 - 使用官方 MCP 地址 `https://www.imxingzhe.com/mcp/v1/` 和官方 OAuth 元数据：
   - `https://www.imxingzhe.com/.well-known/oauth-protected-resource/mcp/v1/`
   - `https://www.imxingzhe.com/.well-known/oauth-authorization-server/mcp/oauth`
-- 授权范围：`mcp:read`；不申请写入权限。
+- 授权范围：`mcp:read`；不申请写入权限。授权时请在行者页面保留「运动记录 / 详情 / 轨迹」读取工具。
 - 活动同步：读取最近活动列表、活动详情和轨迹点；优先使用官方返回的原始活动文件；没有原始文件时，仅用官方返回的轨迹点/传感器字段生成 TCX。
 - 缺失字段保持缺失，不写成 0；官方 MCP 当前不提供功率 / VO₂max / 训练负荷。
 - 解除授权会调用官方撤销端点并删除本地 token；远程撤销失败时仍会删除本地 token，并提示用户在行者账号中检查。
 - 官方 REST OAuth 的 `client_secret` 没有放入 APK；本应用采用官方 MCP OAuth 公共客户端流程。如果未来需要使用需要 Client Secret 的 REST 接口，必须另行提供安全的服务端凭据代理，不能把长期密钥打包进应用。
+- **真实账号授权/真实活动同步仍待完成**：已实际探测官方 MCP 401、OAuth 元数据、动态注册、授权页和 token 端点，但尚未用用户行者账号完成登录授权和真实活动同步；详见 [docs/XOSS_API_VERIFICATION.md](docs/XOSS_API_VERIFICATION.md)。
 
 ## 顽鹿运动（迈金）调查结论
 
@@ -220,7 +221,7 @@ sha256sum -c igpsport-Intervalssync-1.2.0-arm64.apk.sha256
 - Python 3.13；
 - `.github/flet-build-template-legacy-0861` 模板；
 - ARM64 `arm64-v8a`、Legacy Packaging（原生库压缩）；
-- `.github/scripts/apk_probe.py` 检查 ABI、`.so` 压缩方式以及不包含 `.venv/.git/.github/tests/docs`；
+- `.github/scripts/apk_probe.py` 检查 ABI、`.so` 压缩方式、内置字体资源以及不包含 `.venv/.git/.github/tests/docs`；
 - `aapt` 检查包名、`versionName`、`versionCode`、应用显示名、图标资源和禁用存储权限；
 - `apksigner` 检查签名证书 SHA-256 与 `RELEASE_CERT_SHA256`。
 
