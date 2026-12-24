@@ -20,6 +20,13 @@ from flet_secure_storage import SecureStorage
 # Logical secret keys.
 IGP_PASSWORD = "igp_password"
 INTERVALS_API_KEY = "intervals_api_key"
+# XOSS OAuth tokens and the public client id registered at runtime. The
+# standard REST OAuth client_secret is deliberately never stored in the app;
+# the official MCP OAuth flow uses PKCE + a loopback redirect instead.
+XOSS_ACCESS_TOKEN = "xoss_access_token"
+XOSS_REFRESH_TOKEN = "xoss_refresh_token"
+XOSS_CLIENT_ID = "xoss_client_id"
+XOSS_TOKEN_EXPIRES_AT = "xoss_token_expires_at"
 MACOS_KEYCHAIN_SERVICE = "app.intervalssync.igpsport"
 
 

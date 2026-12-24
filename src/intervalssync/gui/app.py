@@ -16,6 +16,7 @@ from . import secrets as secrets_module
 from .settings_view import build_settings_view
 from .sync_view import build_sync_view
 from . import theme
+from . import xoss_auth
 
 
 _DESKTOP = {ft.PagePlatform.WINDOWS, ft.PagePlatform.MACOS, ft.PagePlatform.LINUX}
@@ -189,23 +190,33 @@ async def _has_credentials(
     config: config_module.AppConfig,
     store: secrets_module.SecretStore,
 ) -> bool:
+    igpsport = bool(
+        config.igp_user and await store.get(secrets_module.IGP_PASSWORD)
+    )
+    xoss = bool(
+        await store.get(secrets_module.XOSS_REFRESH_TOKEN)
+        or await store.get(secrets_module.XOSS_ACCESS_TOKEN)
+    )
     return bool(
-        config.igp_user
-        and await store.get(secrets_module.IGP_PASSWORD)
-        and await store.get(secrets_module.INTERVALS_API_KEY)
+        await store.get(secrets_module.INTERVALS_API_KEY)
+        and (igpsport or xoss)
     )
 
 
 async def _connection_flags(
     config: config_module.AppConfig,
     store: secrets_module.SecretStore,
-) -> tuple[bool, bool]:
-    """Return local connection indicators for iGPSPORT and intervals.icu."""
+) -> tuple[bool, bool, bool]:
+    """Return local connection indicators for iGPSPORT, Intervals and XOSS."""
     igpsport = bool(
         config.igp_user and await store.get(secrets_module.IGP_PASSWORD)
     )
     intervals = bool(await store.get(secrets_module.INTERVALS_API_KEY))
-    return igpsport, intervals
+    xoss = bool(
+        await store.get(secrets_module.XOSS_REFRESH_TOKEN)
+        or await store.get(secrets_module.XOSS_ACCESS_TOKEN)
+    )
+    return igpsport, intervals, xoss
 
 
 def _secret_store_for_platform(
@@ -255,21 +266,26 @@ async def _app(page: ft.Page) -> None:
 
     apply_download_location()
 
-    body = ft.Container(expand=True)
+    def _notify(message: str) -> None:
+        show_dialog = getattr(page, "show_dialog", None)
+        if callable(show_dialog):
+            show_dialog(ft.SnackBar(ft.Text(message)))
+            page.update()
+
+    body = ft.Container()
+    actions_host = ft.Container(visible=False)
     current_tab = _TAB_SYNC
     is_mobile = page.platform in _MOBILE
     sync_handle = None
-    sync_scroll: ft.Control | None = None
-
-    def _scrollable(view: ft.Control) -> ft.Control:
-        return ft.Column([view], scroll=ft.ScrollMode.AUTO, expand=True)
 
     async def show_sync(_: ft.ControlEvent | None = None) -> None:
-        nonlocal current_tab, sync_handle, sync_scroll
+        nonlocal current_tab, sync_handle
         current_tab = _TAB_SYNC
-        igpsport_connected, intervals_connected = await _connection_flags(
-            config, store
-        )
+        (
+            igpsport_connected,
+            intervals_connected,
+            xoss_connected,
+        ) = await _connection_flags(config, store)
         if sync_handle is None:
             sync_handle = build_sync_view(
                 page,
@@ -277,36 +293,79 @@ async def _app(page: ft.Page) -> None:
                 store,
                 igpsport_connected=igpsport_connected,
                 intervals_connected=intervals_connected,
+                xoss_connected=xoss_connected,
+                on_open_settings=show_settings,
             )
-            sync_scroll = _scrollable(sync_handle.control)
         else:
             # Keep the live sync control (and therefore its log/result state)
             # when switching between Dock destinations.
             sync_handle.refresh_connections(
-                igpsport_connected, intervals_connected
+                igpsport_connected, intervals_connected, xoss_connected
             )
-        body.content = sync_scroll
+        body.content = sync_handle.control
+        actions_host.content = sync_handle.actions
+        actions_host.visible = True
         bottom_dock.select(_TAB_SYNC)
         page.update()
 
     async def show_settings(_: ft.ControlEvent | None = None) -> None:
         nonlocal current_tab
         current_tab = _TAB_SETTINGS
-        body.content = _scrollable(
-            await build_settings_view(
-                page,
-                config,
-                store,
-                on_saved=show_sync,
-            )
+        _, _, xoss_connected = await _connection_flags(config, store)
+        body.content = await build_settings_view(
+            page,
+            config,
+            store,
+            on_saved=show_sync,
+            xoss_connected=xoss_connected,
+            on_xoss_connect=connect_xoss_account,
+            on_xoss_disconnect=disconnect_xoss_account,
         )
+        actions_host.visible = False
         bottom_dock.select(_TAB_SETTINGS)
         page.update()
+
+    async def connect_xoss_account() -> str | None:
+        try:
+            await xoss_auth.connect_xoss(page, store)
+        except Exception as exc:  # noqa: BLE001 — shown to the user
+            return f"行者连接失败：{exc}"
+        _notify("行者账号已连接。")
+        await show_settings()
+        return None
+
+    async def disconnect_xoss_account() -> str | None:
+        try:
+            warning = await xoss_auth.disconnect_xoss(store)
+        except Exception as exc:  # noqa: BLE001 — shown to the user
+            return f"行者解除授权失败：{exc}"
+        _notify(warning or "行者授权已解除。")
+        await show_settings()
+        return warning
 
     bottom_dock = build_bottom_dock(show_sync, show_settings)
 
     horizontal_padding = (
         theme.SPACE_MD if is_mobile else theme.SPACE_LG
+    )
+    scroll_content = ft.Column(
+        expand=True,
+        scroll=ft.ScrollMode.AUTO,
+        spacing=0,
+        controls=[
+            build_header(),
+            ft.Container(
+                content=body,
+                padding=ft.Padding(
+                    horizontal_padding,
+                    0,
+                    horizontal_padding,
+                    theme.SPACE_MD
+                    if is_mobile
+                    else theme.SPACE_LG,
+                ),
+            ),
+        ],
     )
     page.add(
         ft.SafeArea(
@@ -316,19 +375,8 @@ async def _app(page: ft.Page) -> None:
                 spacing=0,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 controls=[
-                    build_header(),
-                    ft.Container(
-                        content=body,
-                        expand=True,
-                        padding=ft.Padding(
-                            horizontal_padding,
-                            0,
-                            horizontal_padding,
-                            theme.SPACE_MD
-                            if is_mobile
-                            else theme.SPACE_LG,
-                        ),
-                    ),
+                    scroll_content,
+                    actions_host,
                     bottom_dock.control,
                 ],
             ),

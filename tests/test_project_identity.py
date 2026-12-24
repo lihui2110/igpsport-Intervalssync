@@ -21,22 +21,22 @@ def test_branding_package_and_artifact_identity():
     project = data["project"]
     flet = data["tool"]["flet"]
 
-    assert project["version"] == "1.1.0"
+    assert project["version"] == "1.2.0"
     assert project["description"] == "iGPSPORT 与 intervals.icu 双向同步助手"
     assert flet["product"] == "iGPSPORT同步助手"
     assert flet["artifact"] == "iGPSPORT同步助手"
     assert flet["bundle_id"] == "app.intervalssync.igpsport"
     assert app.APP_TITLE == "iGPSPORT同步助手"
     assert app.APP_SUBTITLE == "iGPSPORT ↔ Intervals.icu"
-    assert __version__ == "1.1.0"
+    assert __version__ == "1.2.0"
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "1.1.0" in readme
+    assert "1.2.0" in readme
     assert "app.intervalssync.igpsport" in readme
     assert "https://github.com/lihui2110/igpsport-Intervalssync" in readme
     assert "非官方第三方工具" in readme
     assert "固定高度同步日志" in readme
-    assert "igpsport-Intervalssync-1.1.0-arm64.apk" in readme
+    assert "igpsport-Intervalssync-1.2.0-arm64.apk" in readme
     assert "最新日志优先" not in readme
     assert "https://github.com/lihui2110/intervalssync/releases" not in readme
 
@@ -171,6 +171,15 @@ def test_android_workflow_builds_on_main_and_publishes_only_version_tags():
     assert "secrets.KEY_ALIAS" in workflow
     assert "secrets.KEY_PASSWORD" in workflow
     assert "refusing to overwrite" in workflow
+    assert "RELEASE_CERT_SHA256" in workflow
+    assert "versionCode" in workflow
+    assert "steps.version.outputs.code" in workflow
+    assert "intervalssync-android-apk-${{ steps.signing.outputs.mode }}" in workflow
+    assert "intervalssync-android-apk-stable" in workflow
+    assert "Refuse debug-signed release" in workflow
+    assert "Signing certificate SHA-256 mismatch" in workflow
+    assert "Refusing to publish a debug-signed release" in workflow
+    assert "needs.build-apk.outputs.signing != 'stable'" in workflow
 
     # The old fork's tag workflow would otherwise publish a second, desktop /
     # Python release for the same tag and use the legacy signing secret names.
@@ -199,3 +208,19 @@ def test_license_is_retained():
     notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
     assert "jorge-huxley/intervalssync" in notice
     assert "Copyright (c) 2026 Jorge Silva" in notice
+
+
+def test_android_version_code_is_monotonic_for_upgrades():
+    from intervalssync.versioning import android_version_code
+
+    assert android_version_code("1.2.0") == 10200
+    assert android_version_code("1.2.0") > 7  # old preview build
+    assert android_version_code("1.2.0") > 3  # v1.1.0 release
+    assert android_version_code("1.3.0") > android_version_code("1.2.0")
+    for invalid in ("1.2", "1.2.0rc1", "x.y.z"):
+        try:
+            android_version_code(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(invalid)

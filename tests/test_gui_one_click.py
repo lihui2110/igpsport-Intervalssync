@@ -9,9 +9,11 @@ import flet as ft
 import pytest
 
 from intervalssync.gui import config as config_module
+from intervalssync.gui import secrets as secrets_module
 from intervalssync.gui import sync_tasks, sync_view
 from intervalssync.igpsport import core
 from intervalssync.igpsport.workout import WorkoutUploadResult
+from intervalssync.xoss.sync import XossSyncResult
 
 
 class FakePage:
@@ -99,21 +101,22 @@ def _find_by_key(view: ft.Control, key: str):
 
 
 def _metric_value(view: ft.Control, label: str) -> str:
+    aliases = {
+        "成功数量": "成功",
+        "失败数量": "失败",
+        "跳过数量": "跳过",
+    }
+    key = f"metric-{aliases.get(label, label)}"
     for control in _walk(view):
-        if not isinstance(control, ft.Column):
-            continue
-        texts = [
-            child for child in control.controls if isinstance(child, ft.Text)
-        ]
-        if len(texts) >= 2 and texts[0].value == label:
-            return str(texts[1].value)
+        if getattr(control, "key", None) == key:
+            return str(control.value)
     raise AssertionError(f"metric not found: {label}")
 
 
 def _log_texts(view: ft.Control) -> list[str]:
     log_list = _find_by_key(view, "sync-log-list")
     messages: list[str] = []
-    for child in log_list.controls:
+    for child in reversed(log_list.controls):
         if isinstance(child, ft.Text):
             messages.append(str(child.value))
         elif isinstance(child, ft.Row):
@@ -146,28 +149,33 @@ def _store() -> FakeStore:
     )
 
 
-def test_sync_view_has_new_layout_top_expanded_log_and_brand_buttons(
+def test_sync_view_has_compact_top_content_and_fixed_action_area(
     saved_config,
 ):
     page = FakePage()
-    view = sync_view.build_sync_view(
+    handle = sync_view.build_sync_view(
         page,
         saved_config,
         _store(),
         igpsport_connected=True,
         intervals_connected=True,
-    ).control
+        xoss_connected=True,
+    )
+    view = handle.ui
     strings = _all_strings(view)
 
     for expected in (
         "iGPSPORT",
         "Intervals.icu",
+        "行者",
         "已连接",
         "同步日志",
-        "成功数量",
-        "失败数量",
-        "跳过数量",
+        "成功：",
+        "失败：",
+        "跳过：",
         "一键双向同步",
+        "仅同步骑行活动",
+        "仅推送训练课程",
     ):
         assert expected in strings
 
@@ -182,49 +190,62 @@ def test_sync_view_has_new_layout_top_expanded_log_and_brand_buttons(
         "里程碑",
         "LIFETIME SYNCS",
         "关于",
-        "iGPSPORT → Intervals.icu",
-        "Intervals.icu → iGPSPORT",
     ):
         assert all(forbidden not in value for value in strings), forbidden
 
-    progress_area = _find_by_key(view, "sync-progress")
-    assert progress_area.visible is True
-    assert progress_area.height == 48
-    assert _find_by_key(view, "sync-progress-bar").visible is False
-    assert "就绪" in strings
-    assert _find_by_key(view, "sync-result").visible is True
-    assert (
-        _find_by_key(view, "sync-result").bgcolor
-        == ft.Colors.SURFACE_CONTAINER_LOW
-    )
+    connections = _find_by_key(view, "sync-connections")
+    assert isinstance(connections, ft.Row)
+    assert [chip.key for chip in connections.controls] == [
+        "status-iGPSPORT",
+        "status-Intervals.icu",
+        "status-行者",
+    ]
+    for chip in connections.controls:
+        assert isinstance(chip.content, ft.Column)
+        assert len(chip.content.controls) == 2
+        assert isinstance(chip.content.controls[0], ft.Text)
+        assert isinstance(chip.content.controls[1], ft.Row)
+
+    stage = _find_by_key(view, "sync-stage")
+    assert stage.value == "就绪"
+    assert _find_by_key(view, "sync-result").visible is False
     assert _find_by_key(view, "sync-log-body").visible is True
     log_list = _find_by_key(view, "sync-log-list")
     assert isinstance(log_list, ft.ListView)
     assert log_list.height == 190
     assert log_list.expand is False
-    assert log_list.auto_scroll is True
-    assert log_list.auto_scroll_animation == 0
+    assert log_list.auto_scroll is False
+    assert log_list.reverse is True
     assert _log_texts(view) == ["暂无同步日志。"]
     assert _find_button(view, "收起").disabled is False
 
-    walked = list(_walk(view))
-    log_position = walked.index(_find_by_key(view, "sync-log"))
-    result_position = walked.index(_find_by_key(view, "sync-result"))
-    button_position = walked.index(_find_button(view, "一键双向同步"))
-    assert log_position < result_position < button_position
+    walked = list(_walk(handle.control))
+    log_position = walked.index(_find_by_key(handle.control, "sync-log"))
+    result_position = walked.index(
+        _find_by_key(handle.control, "sync-result")
+    )
+    assert log_position < result_position
+    assert not any(
+        isinstance(control, (ft.FilledButton, ft.OutlinedButton))
+        for control in walked
+    )
 
-    primary = _find_button(view, "一键双向同步")
+    actions = handle.actions
+    assert isinstance(actions, ft.Container)
+    assert actions.key == "sync-actions"
+    primary = _find_button(actions, "一键双向同步")
     assert isinstance(primary, ft.FilledButton)
     assert primary.style.bgcolor[ft.ControlState.DEFAULT] == "#FF4D00"
     assert primary.style.color[ft.ControlState.DEFAULT] == "#FFFFFF"
-    assert _find_button(view, "仅同步骑行活动").disabled is False
-    assert _find_button(view, "仅推送训练课程").disabled is False
+    assert primary.height == 52
+    assert _find_button(actions, "仅同步骑行活动").disabled is False
+    assert _find_button(actions, "仅推送训练课程").disabled is False
     for label in ("仅同步骑行活动", "仅推送训练课程"):
-        secondary = _find_button(view, label)
+        secondary = _find_button(actions, label)
         assert isinstance(secondary, ft.OutlinedButton)
         assert isinstance(secondary.content, ft.Row)
         assert secondary.content.alignment == ft.MainAxisAlignment.CENTER
-        assert secondary.height == 54
+        assert secondary.height == 46
     assert _metric_value(view, "成功数量") == "0"
     assert _metric_value(view, "失败数量") == "0"
     assert _metric_value(view, "跳过数量") == "0"
@@ -232,7 +253,7 @@ def test_sync_view_has_new_layout_top_expanded_log_and_brand_buttons(
 
 def test_log_area_can_be_collapsed_and_expanded(saved_config):
     page = FakePage()
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     body = _find_by_key(view, "sync-log-body")
 
     toggle = _find_button(view, "收起")
@@ -279,16 +300,14 @@ def test_one_click_shows_latest_first_result_stats_and_restores_ui(
     monkeypatch.setattr(sync_view, "igpsport_sync", fake_activity)
     monkeypatch.setattr(sync_view, "igp_upload_workouts", fake_workout)
 
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     asyncio.run(_find_button(view, "一键双向同步").on_click(None))
 
     assert calls == ["activity", "workout"]
     logs = _log_texts(view)
     joined = "\n".join(logs)
     assert logs[-1] == "同步完成"
-    assert logs.index("阶段 1/2 · 同步骑行活动") < logs.index(
-        "阶段 2/2 · 推送训练课程"
-    )
+    assert logs.index("同步骑行活动") < logs.index("推送训练课程")
     assert "找到 2 条活动。" in logs
     assert "找到 2 个计划训练课程。" in logs
     assert "活动同步：上传成功 2，已存在或跳过 2，失败 0。" in joined
@@ -306,7 +325,7 @@ def test_one_click_shows_latest_first_result_stats_and_restores_ui(
     last_sync = next(
         text
         for text in _all_strings(view)
-        if text.startswith("最近同步时间：")
+        if text.startswith("最近同步：")
     )
     assert "尚未同步" not in last_sync
 
@@ -318,9 +337,8 @@ def test_one_click_shows_latest_first_result_stats_and_restores_ui(
     )
     assert workout_hint.visible is True
 
-    assert _find_by_key(view, "sync-progress").visible is True
-    assert _find_by_key(view, "sync-progress-bar").visible is False
-    assert _find_by_key(view, "sync-progress-bar").value == 0
+    assert _find_by_key(view, "sync-stage").value == "同步完成"
+    assert _find_by_key(view, "sync-result").visible is True
     assert _find_by_key(view, "sync-log-body").visible is True
     assert _find_button(view, "一键双向同步").disabled is False
     assert _find_button(view, "仅同步骑行活动").disabled is False
@@ -347,7 +365,7 @@ def test_first_stage_error_stops_workouts_and_restores_ui(
     monkeypatch.setattr(sync_view, "igpsport_sync", failing_activity)
     monkeypatch.setattr(sync_view, "igp_upload_workouts", workout)
 
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     asyncio.run(_find_button(view, "一键双向同步").on_click(None))
 
     joined = "\n".join(_log_texts(view))
@@ -362,8 +380,8 @@ def test_first_stage_error_stops_workouts_and_restores_ui(
         _find_by_key(view, "sync-result").bgcolor
         == ft.Colors.ERROR_CONTAINER
     )
-    assert _find_by_key(view, "sync-progress").visible is True
-    assert _find_by_key(view, "sync-progress-bar").visible is False
+    assert _find_by_key(view, "sync-stage").value == "同步结束，有失败"
+    assert _find_by_key(view, "sync-result").visible is True
     assert _find_button(view, "一键双向同步").disabled is False
     assert any(
         "同步中断：活动同步失败" in text
@@ -386,7 +404,7 @@ def test_second_stage_error_preserves_activity_and_restores_ui(
     monkeypatch.setattr(sync_view, "igpsport_sync", activity)
     monkeypatch.setattr(sync_view, "igp_upload_workouts", failing_workout)
 
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     asyncio.run(_find_button(view, "一键双向同步").on_click(None))
 
     joined = "\n".join(_log_texts(view))
@@ -400,8 +418,8 @@ def test_second_stage_error_preserves_activity_and_restores_ui(
         _find_by_key(view, "sync-result").bgcolor
         == ft.Colors.ERROR_CONTAINER
     )
-    assert _find_by_key(view, "sync-progress").visible is True
-    assert _find_by_key(view, "sync-progress-bar").visible is False
+    assert _find_by_key(view, "sync-stage").value == "同步结束，有失败"
+    assert _find_by_key(view, "sync-result").visible is True
     assert _find_button(view, "一键双向同步").disabled is False
     assert any(
         "训练课程推送失败" in text
@@ -422,7 +440,7 @@ def test_workout_only_shows_cloud_hint(saved_config, monkeypatch):
         ),
     )
 
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     asyncio.run(_find_button(view, "仅推送训练课程").on_click(None))
 
     logs = "\n".join(_log_texts(view))
@@ -455,10 +473,9 @@ def test_one_click_guard_prevents_duplicate_start_and_recovers_on_crash(
 
     monkeypatch.setattr(sync_tasks, "run_bidirectional_sync", crashing_job)
 
-    view = sync_view.build_sync_view(page, saved_config, _store()).control
+    view = sync_view.build_sync_view(page, saved_config, _store()).ui
     button = _find_button(view, "一键双向同步")
-    progress_area = _find_by_key(view, "sync-progress")
-    progress_bar = _find_by_key(view, "sync-progress-bar")
+    stage = _find_by_key(view, "sync-stage")
     result_area = _find_by_key(view, "sync-result")
 
     def run_handler() -> None:
@@ -469,10 +486,8 @@ def test_one_click_guard_prevents_duplicate_start_and_recovers_on_crash(
     try:
         assert started.wait(5)
         assert button.disabled is True
-        assert progress_area.visible is True
-        assert progress_bar.visible is True
-        assert progress_bar.value is None
-        assert result_area.visible is True
+        assert stage.value != "就绪"
+        assert result_area.visible is False
         assert _find_button(view, "仅同步骑行活动").disabled is True
         assert _find_button(view, "仅推送训练课程").disabled is True
 
@@ -489,8 +504,7 @@ def test_one_click_guard_prevents_duplicate_start_and_recovers_on_crash(
 
     assert not thread.is_alive()
     assert button.disabled is False
-    assert progress_area.visible is True
-    assert progress_bar.visible is False
+    assert stage.value == "同步结束，有失败"
     assert result_area.visible is True
     assert _find_button(view, "仅同步骑行活动").disabled is False
     assert "✗ 同步异常：network failed" in "\n".join(_log_texts(view))
@@ -501,7 +515,7 @@ def test_one_click_guard_prevents_duplicate_start_and_recovers_on_crash(
     )
 
 
-def test_connection_refresh_hook_updates_both_cards(saved_config):
+def test_connection_refresh_hook_updates_all_platforms(saved_config):
     page = FakePage()
     handle = sync_view.build_sync_view(
         page,
@@ -510,10 +524,10 @@ def test_connection_refresh_hook_updates_both_cards(saved_config):
         igpsport_connected=False,
         intervals_connected=False,
     )
-    view = handle.control
+    view = handle.ui
     assert "未连接" in _all_strings(view)
 
-    handle.refresh_connections(True, True)
+    handle.refresh_connections(True, True, True)
 
     strings = _all_strings(view)
     assert strings.count("已连接") >= 2
@@ -533,10 +547,11 @@ def test_log_100_plus_entries_keep_fixed_height_and_auto_scroll(
 
     monkeypatch.setattr(sync_view, "igpsport_sync", noisy_activity)
     handle = sync_view.build_sync_view(page, saved_config, _store())
-    view = handle.control
-    log_list = _find_by_key(view, "sync-log-list")
-    log_panel = _find_by_key(view, "sync-log")
-    layout_before = [id(child) for child in view.controls]
+    content = handle.control
+    view = handle.ui
+    log_list = _find_by_key(content, "sync-log-list")
+    log_panel = _find_by_key(content, "sync-log")
+    layout_before = [id(child) for child in content.controls]
     panel_children_before = [id(child) for child in log_panel.content.controls]
     height_before = log_list.height
 
@@ -551,10 +566,9 @@ def test_log_100_plus_entries_keep_fixed_height_and_auto_scroll(
     assert logs[-1] == "活动同步完成"
     assert log_list.height == height_before == 190
     assert log_list.expand is False
-    assert log_list.auto_scroll is True
-    assert log_list.auto_scroll_animation == 0
-    assert log_list.reverse is False
-    assert [id(child) for child in view.controls] == layout_before
+    assert log_list.auto_scroll is False
+    assert log_list.reverse is True
+    assert [id(child) for child in content.controls] == layout_before
     assert [id(child) for child in log_panel.content.controls] == (
         panel_children_before
     )
@@ -573,7 +587,7 @@ def test_log_ui_is_bounded_but_history_is_preserved(saved_config, monkeypatch):
 
     monkeypatch.setattr(sync_view, "igpsport_sync", noisy_activity)
     handle = sync_view.build_sync_view(page, saved_config, _store())
-    view = handle.control
+    view = handle.ui
 
     asyncio.run(
         _find_button(view, "仅同步骑行活动").on_click(None)
@@ -587,6 +601,200 @@ def test_log_ui_is_bounded_but_history_is_preserved(saved_config, monkeypatch):
     log_list = _find_by_key(view, "sync-log-list")
     assert log_list.height == 190
     assert log_list.expand is False
-    assert log_list.auto_scroll is True
+    assert log_list.auto_scroll is False
     assert len(handle.logs.records) == 252
     assert len(handle.logs.visible_records()) == 200
+
+
+def _xoss_store(*, include_xoss=True, include_igp=True):
+    values = {
+        secrets_module.INTERVALS_API_KEY: "test-api-key",
+    }
+    if include_igp:
+        values[secrets_module.IGP_PASSWORD] = "test-password"
+    if include_xoss:
+        values[secrets_module.XOSS_CLIENT_ID] = "client-1"
+        values[secrets_module.XOSS_ACCESS_TOKEN] = "access-1"
+        values[secrets_module.XOSS_REFRESH_TOKEN] = "refresh-1"
+    return FakeStore(values)
+
+
+def test_one_click_xoss_only_uploads_and_skips_igpsport(
+    saved_config, monkeypatch
+):
+    saved_config.igp_user = ""
+    page = FakePage()
+    xoss_calls = []
+
+    def fake_xoss(xoss_config, client, *, progress=None, on_activity_map=None):
+        xoss_calls.append(xoss_config)
+        if progress:
+            progress("行者：测试活动")
+        return XossSyncResult(uploaded=2, skipped=1)
+
+    def should_not_run(*args, **kwargs):
+        raise AssertionError("iGPSPORT must be skipped for a XOSS-only setup")
+
+    monkeypatch.setattr(sync_view, "sync_xoss_activities", fake_xoss)
+    monkeypatch.setattr(sync_view, "igpsport_sync", should_not_run)
+
+    view = sync_view.build_sync_view(
+        page, saved_config, _xoss_store(include_igp=False)
+    ).ui
+    asyncio.run(_find_button(view, "一键双向同步").on_click(None))
+
+    assert len(xoss_calls) == 1
+    logs = "\n".join(_log_texts(view))
+    assert "同步行者活动" in logs
+    assert "行者：测试活动" in logs
+    assert "iGPSPORT 未配置，跳过骑行活动同步。" in logs
+    assert "iGPSPORT 未配置，跳过训练课程推送。" in logs
+    assert _metric_value(view, "成功数量") == "2"
+    assert _metric_value(view, "失败数量") == "0"
+    assert _metric_value(view, "跳过数量") == "1"
+    assert _find_by_key(view, "sync-result").visible is True
+    assert _find_by_key(view, "sync-stage").value == "同步完成"
+    assert "已连接" in _all_strings(_find_by_key(view, "status-行者"))
+    assert page.dialogs == []
+
+
+def test_one_click_xoss_error_does_not_stop_igpsport(
+    saved_config, monkeypatch
+):
+    page = FakePage()
+    calls = []
+
+    def activity(sync_config, *, progress=None, on_activity_map=None):
+        calls.append("activity")
+        return core.SyncResult(uploaded=1)
+
+    def workout(upload_config, *, progress=None):
+        calls.append("workout")
+        return WorkoutUploadResult(uploaded=1)
+
+    def xoss_error(*args, **kwargs):
+        calls.append("xoss")
+        raise RuntimeError("xoss down")
+
+    monkeypatch.setattr(sync_view, "igpsport_sync", activity)
+    monkeypatch.setattr(sync_view, "igp_upload_workouts", workout)
+    monkeypatch.setattr(sync_view, "sync_xoss_activities", xoss_error)
+
+    view = sync_view.build_sync_view(
+        page, saved_config, _xoss_store()
+    ).ui
+    asyncio.run(_find_button(view, "一键双向同步").on_click(None))
+
+    assert calls == ["activity", "xoss", "workout"]
+    logs = "\n".join(_log_texts(view))
+    assert "✗ 行者活动同步失败" in logs
+    assert "活动同步：上传成功 1" in logs
+    assert "训练课程推送：推送成功 1" in logs
+    assert "同步结束，有失败。" in logs
+    assert _find_by_key(view, "sync-stage").value == "同步结束，有失败"
+    assert _find_by_key(view, "sync-result").bgcolor == ft.Colors.ERROR_CONTAINER
+    assert _metric_value(view, "成功数量") == "2"
+    assert _metric_value(view, "失败数量") == "1"
+    assert any(
+        "行者活动同步失败" in text
+        for dialog in page.dialogs
+        for text in _all_strings(dialog)
+    )
+
+
+def test_one_click_igpsport_failure_still_runs_xoss(
+    saved_config, monkeypatch
+):
+    page = FakePage()
+    calls = []
+
+    def activity(*args, **kwargs):
+        calls.append("activity")
+        raise RuntimeError("igp down")
+
+    def workout(*args, **kwargs):
+        calls.append("workout")
+        return WorkoutUploadResult(uploaded=1)
+
+    def xoss(*args, **kwargs):
+        calls.append("xoss")
+        return XossSyncResult(uploaded=1)
+
+    monkeypatch.setattr(sync_view, "igpsport_sync", activity)
+    monkeypatch.setattr(sync_view, "igp_upload_workouts", workout)
+    monkeypatch.setattr(sync_view, "sync_xoss_activities", xoss)
+
+    view = sync_view.build_sync_view(
+        page, saved_config, _xoss_store()
+    ).ui
+    asyncio.run(_find_button(view, "一键双向同步").on_click(None))
+
+    assert calls == ["activity", "xoss"]
+    logs = "\n".join(_log_texts(view))
+    assert "✗ 活动同步失败" in logs
+    assert "已停止后续阶段，未推送训练课程。" in logs
+    assert "同步中断，未完成全部阶段。" in logs
+    assert _metric_value(view, "成功数量") == "1"
+    assert _metric_value(view, "失败数量") == "1"
+    assert _find_by_key(view, "sync-result").bgcolor == ft.Colors.ERROR_CONTAINER
+
+
+def test_one_click_without_xoss_tokens_skips_xoss(
+    saved_config, monkeypatch
+):
+    page = FakePage()
+    calls = []
+
+    def xoss(*args, **kwargs):
+        calls.append("xoss")
+        return XossSyncResult()
+
+    monkeypatch.setattr(sync_view, "sync_xoss_activities", xoss)
+    monkeypatch.setattr(sync_view, "igpsport_sync", lambda *a, **kw: core.SyncResult())
+    monkeypatch.setattr(
+        sync_view,
+        "igp_upload_workouts",
+        lambda *a, **kw: WorkoutUploadResult(),
+    )
+
+    view = sync_view.build_sync_view(
+        page, saved_config, _xoss_store(include_xoss=False)
+    ).ui
+    asyncio.run(_find_button(view, "一键双向同步").on_click(None))
+
+    assert calls == []
+    logs = "\n".join(_log_texts(view))
+    assert "行者未连接，跳过行者活动同步。" in logs
+
+
+def test_one_click_without_any_source_does_not_sync(
+    saved_config, monkeypatch
+):
+    saved_config.igp_user = ""
+    page = FakePage()
+    called = []
+    monkeypatch.setattr(
+        sync_view,
+        "sync_xoss_activities",
+        lambda *a, **kw: called.append("xoss") or XossSyncResult(),
+    )
+    monkeypatch.setattr(
+        sync_view,
+        "igpsport_sync",
+        lambda *a, **kw: called.append("igp") or core.SyncResult(),
+    )
+
+    view = sync_view.build_sync_view(
+        page,
+        saved_config,
+        FakeStore({secrets_module.INTERVALS_API_KEY: "test-api-key"}),
+    ).ui
+    asyncio.run(_find_button(view, "一键双向同步").on_click(None))
+
+    assert called == []
+    assert _find_by_key(view, "sync-result").visible is False
+    assert any(
+        "请先在设置中配置 iGPSPORT，或连接行者账号" in text
+        for dialog in page.dialogs
+        for text in _all_strings(dialog)
+    )

@@ -39,6 +39,27 @@ jobs:
           fi
           echo "Tag ${GITHUB_REF_NAME} matches project version ${version}."
 
+      - name: Compute deterministic Android versionCode
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c \
+            'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unsupported project version format: ${version}"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${version}"
+          code=$((10#${major} * 10000 + 10#${minor} * 100 + 10#${patch}))
+          if [ "${code}" -le 0 ] || [ "${code}" -gt 2100000000 ]; then
+            echo "::error::Invalid Android versionCode ${code} for ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "Android versionCode ${code} for ${version}."
+
       # flet-build-action v1 verifies the toolchain with
       # `flet --version --json`, but does not install the matching flet-cli
       # package that Flet 0.86.1 requires for that command. Pre-install it in
@@ -60,9 +81,11 @@ jobs:
           uv pip install --python "${flet_python}" "flet-cli==${flet_version}"
           uv run flet --version --json
 
-      # Stable signing is optional. Without KEYSTORE_BASE64 the Flet build
-      # falls back to the Android debug key; release notes make that explicit
-      # instead of presenting a debug-signed APK as a stable release key.
+      # Debug signing is only allowed for manual/main test artifacts. A
+      # version tag is an official release and must provide the ORIGINAL
+      # keystore and its original certificate SHA-256; otherwise no release
+      # may be published. Never generate a new key or fall back to debug for a
+      # tag.
       - name: Configure APK signing
         id: signing
         shell: bash
@@ -71,11 +94,20 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_CERT_SHA256: ${{ secrets.RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
+          is_release=false
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            is_release=true
+          fi
           if [ -n "${KEYSTORE_BASE64}" ]; then
             if [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASSWORD}" ]; then
               echo "::error::KEYSTORE_BASE64 is set but KEYSTORE_PASSWORD, KEY_ALIAS or KEY_PASSWORD is missing."
+              exit 1
+            fi
+            if [ -z "${RELEASE_CERT_SHA256}" ]; then
+              echo "::error::RELEASE_CERT_SHA256 is required when KEYSTORE_BASE64 is configured. It must be the SHA-256 of the ORIGINAL signing certificate, not a newly generated key."
               exit 1
             fi
             echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
@@ -86,12 +118,29 @@ jobs:
               echo "FLET_ANDROID_SIGNING_KEY_PASSWORD=${KEY_PASSWORD}"
               echo "FLET_ANDROID_SIGNING_KEY_ALIAS=${KEY_ALIAS}"
             } >> "$GITHUB_ENV"
-            echo "mode=stable" >> "$GITHUB_OUTPUT"
-            echo "Stable release signing configured."
+            mode=stable
+            echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+            echo "Stable release signing configured; original certificate fingerprint will be verified."
           else
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::No KEYSTORE_BASE64 secret configured. The APK will be debug-signed and is not suitable as a long-term upgradeable release."
+            if [ "${is_release}" = "true" ]; then
+              echo "::error::Release tags require the original KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD and RELEASE_CERT_SHA256. Refusing to publish a debug-signed release."
+              exit 1
+            fi
+            mode=debug
+            echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+            echo "::warning::No KEYSTORE_BASE64 secret configured. This manual/main build is a DEBUG TEST artifact, not an upgradeable official release."
           fi
+          echo "${mode}" > signing-mode.txt
+          {
+            echo "## Diagnostic signing mode"
+            echo
+            echo "- Signing mode: \`${mode}\`"
+            if [ "${mode}" = "debug" ]; then
+              echo "- This is a **debug test build**, not an official upgradeable release."
+            else
+              echo "- Expected original certificate SHA-256: \`${RELEASE_CERT_SHA256}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run offline test suite
         shell: bash
@@ -107,7 +156,7 @@ jobs:
           # Match the project's .python-version / requires-python (3.13).
           runner-python-version: "3.13"
           bundled-python-version: "3.13"
-          build-number: ${{ github.run_number }}
+          build-number: ${{ steps.version.outputs.code }}
           extra-args: --template .github/flet-build-template-legacy-0861
           cache: true
 
@@ -163,6 +212,8 @@ jobs:
 
           expected_version=$(python3 -c \
             'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          expected_version_code=$(PYTHONPATH=src python3 -c \
+            'import tomllib; from intervalssync.versioning import android_version_code; print(android_version_code(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]))')
 
           for apk in "${apk_files[@]}"; do
             size=$(stat -c%s "${apk}")
@@ -215,6 +266,12 @@ jobs:
               printf '%s\n' "${badging_output}" | head -10
               exit 1
             fi
+            if ! grep -qF "versionCode='${expected_version_code}'" \
+              <<<"${badging_output}"; then
+              echo "::error::Unexpected versionCode in ${apk}; expected ${expected_version_code}"
+              printf '%s\n' "${badging_output}" | head -10
+              exit 1
+            fi
             if ! grep -qF "iGPSPORT同步助手" <<<"${badging_output}"; then
               echo "::error::Application label is not iGPSPORT同步助手 in ${apk}"
               printf '%s\n' "${badging_output}" | grep '^application-label' || true
@@ -245,6 +302,7 @@ jobs:
             echo "Package: app.intervalssync.igpsport"
             echo "Application label: iGPSPORT同步助手"
             echo "Version: ${expected_version}"
+            echo "Version code: ${expected_version_code}"
             echo "Permissions:"
             printf '%s\n' "${permissions_output}"
             {
@@ -254,6 +312,7 @@ jobs:
               echo "- Package: \`app.intervalssync.igpsport\`"
               echo "- Application label: \`iGPSPORT同步助手\`"
               echo "- Version: \`${expected_version}\`"
+              echo "- Version code: \`${expected_version_code}\`"
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
@@ -264,6 +323,8 @@ jobs:
         shell: bash
         env:
           APK_OUTPUT_PATH: ${{ steps.build.outputs.output-path }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          RELEASE_CERT_SHA256: ${{ secrets.RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
           apk=$(find "${APK_OUTPUT_PATH}" -type f -name '*.apk' -size +0c | sort | head -1)
@@ -278,9 +339,13 @@ jobs:
             fi
           done
           if [ -z "${apksigner_bin}" ]; then
+            if [ "${SIGNING_MODE}" = "stable" ]; then
+              echo "::error::apksigner not found; cannot verify the original release certificate."
+              exit 1
+            fi
             echo "apksigner not found; signing certificate was not inspected." \
               | tee apk-signing.txt
-            echo "::warning::apksigner not found; signing certificate was not inspected."
+            echo "::warning::apksigner not found; debug test build certificate was not inspected."
           else
             "${apksigner_bin}" verify --verbose --print-certs "${apk}" \
               | tee apk-signing.txt
@@ -292,11 +357,21 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ "${SIGNING_MODE}" = "stable" ]; then
+            expected_cert=$(printf '%s' "${RELEASE_CERT_SHA256}" | tr 'A-F' 'a-f' | tr -d ' :')
+            actual_cert=$(grep -m1 'Signer #1 certificate SHA-256 digest:' apk-signing.txt \
+              | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ' :' || true)
+            if [ -z "${expected_cert}" ] || [ "${actual_cert}" != "${expected_cert}" ]; then
+              echo "::error::Signing certificate SHA-256 mismatch. Expected ${expected_cert}, got ${actual_cert}. Refusing to publish."
+              exit 1
+            fi
+            echo "Verified original signing certificate SHA-256: ${actual_cert}"
+          fi
 
       - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: intervalssync-android-apk
+          name: intervalssync-android-apk-${{ steps.signing.outputs.mode }}
           # Keep both the official Flet archive and the raw APK files. GitHub's
           # artifact is itself a ZIP; the raw .apk inside it is the build output.
           path: |
@@ -304,6 +379,7 @@ jobs:
             ${{ steps.build.outputs.output-path }}/**/*.apk.sha1
             ${{ steps.build.outputs.archive-path }}
             apk-signing.txt
+            signing-mode.txt
           archive: true
           if-no-files-found: error
           retention-days: 14
@@ -319,10 +395,17 @@ jobs:
       - name: Check out release commit
         uses: actions/checkout@v6
 
+      - name: Refuse debug-signed release
+        if: needs.build-apk.outputs.signing != 'stable'
+        shell: bash
+        run: |
+          echo "::error::Release tags require stable signing. Refusing to publish a debug-signed APK."
+          exit 1
+
       - name: Download built APK
         uses: actions/download-artifact@v8
         with:
-          name: intervalssync-android-apk
+          name: intervalssync-android-apk-stable
           path: release-assets
 
       - name: Prepare release APK and checksum
@@ -330,6 +413,7 @@ jobs:
         shell: bash
         env:
           SIGNING_MODE: ${{ needs.build-apk.outputs.signing }}
+          RELEASE_CERT_SHA256: ${{ secrets.RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
           version=$(python3 -c \
@@ -356,21 +440,40 @@ jobs:
           sha=$(sha256sum "publish/${apk_name}" | awk '{print $1}')
           size=$(stat -c%s "publish/${apk_name}")
 
-          if [ "${SIGNING_MODE}" = "stable" ]; then
-            signing_desc="稳定签名（已配置 GitHub Secrets）"
-          else
-            signing_desc="调试签名（未配置稳定签名 Secrets；仅用于验证，长期升级前需配置稳定签名）"
+          if [ "${SIGNING_MODE}" != "stable" ]; then
+            echo "::error::Release tags require stable signing; refusing to publish a debug-signed APK."
+            exit 1
+          fi
+          signing_desc="稳定签名（已配置 GitHub Secrets，并已校验原始证书 SHA-256）"
+
+          expected_cert=$(printf '%s' "${RELEASE_CERT_SHA256}" | tr 'A-F' 'a-f' | tr -d ' :')
+          if [ -z "${expected_cert}" ]; then
+            echo "::error::RELEASE_CERT_SHA256 is missing in the release job; refusing to publish."
+            exit 1
           fi
 
           signer_dn="未获取"
+          signer_sha256="未获取"
           signing_file=$(find release-assets -type f -name 'apk-signing.txt' | head -1 || true)
           if [ -n "${signing_file}" ]; then
             signer_dn=$(grep -m1 'Signer #1 certificate DN:' "${signing_file}" \
               | sed 's/^.*DN: //' || true)
+            signer_sha256=$(grep -m1 'Signer #1 certificate SHA-256 digest:' "${signing_file}" \
+              | awk '{print $NF}' | tr 'A-F' 'a-f' | tr -d ' :' || true)
             if [ -z "${signer_dn}" ]; then
               signer_dn="未获取"
             fi
+            if [ -z "${signer_sha256}" ]; then
+              signer_sha256="未获取"
+            fi
           fi
+          if [ "${signer_sha256}" != "${expected_cert}" ]; then
+            echo "::error::Signing certificate SHA-256 mismatch. Expected ${expected_cert}, got ${signer_sha256}. Refusing to publish."
+            exit 1
+          fi
+
+          IFS=. read -r major minor patch <<< "${version}"
+          version_code=$((10#${major} * 10000 + 10#${minor} * 100 + 10#${patch}))
 
           notes_file="docs/release-notes/${tag}.md"
           if [ -f "${notes_file}" ]; then
@@ -390,11 +493,13 @@ jobs:
           - Git 标签：\`${tag}\`
           - 提交：\`${GITHUB_SHA}\`
           - Android 包名：\`app.intervalssync.igpsport\`
+          - Android versionCode：\`${version_code}\`
           - 应用名：\`iGPSPORT同步助手\`
           - 架构：\`arm64-v8a\`
           - 打包：Legacy Packaging；APK 内部不含 \`.venv/.git/.github/tests/docs\`
           - 签名：${signing_desc}
           - 签名证书：\`${signer_dn}\`
+          - 签名证书 SHA-256：\`${signer_sha256}\`
           - APK：\`${apk_name}\`
           - 大小：${size} 字节
           - SHA256：\`${sha}\`

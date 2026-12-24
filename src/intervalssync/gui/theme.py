@@ -27,6 +27,30 @@ ACCENT_LIGHT = BRAND_ORANGE
 
 FONT_BODY = "DMSans"
 FONT_DISPLAY = "Outfit"
+# Bundled Chinese fallback. DMSans/Outfit cover Latin only; without an
+# explicit fallback the web client can render Chinese as tofu boxes when the
+# platform font fallback is unavailable.
+FONT_CJK = "DroidSansFallback"
+# Some status symbols (✓/✗/↷/↻) are not in the CJK fallback.
+FONT_SYMBOLS = "DejaVuSans"
+FONT_FALLBACKS = [FONT_CJK, FONT_SYMBOLS]
+_TEXT_THEME_STYLES = (
+    "display_large",
+    "display_medium",
+    "display_small",
+    "headline_large",
+    "headline_medium",
+    "headline_small",
+    "title_large",
+    "title_medium",
+    "title_small",
+    "body_large",
+    "body_medium",
+    "body_small",
+    "label_large",
+    "label_medium",
+    "label_small",
+)
 
 RADIUS_SM = 10
 RADIUS_MD = 14
@@ -145,6 +169,7 @@ def _theme(*, dark: bool) -> ft.Theme:
     return ft.Theme(
         color_scheme=_color_scheme(dark=dark),
         font_family=FONT_BODY,
+        text_theme=_text_theme(),
         use_material3=True,
         scaffold_bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
         canvas_color=ft.Colors.SURFACE_CONTAINER_LOWEST,
@@ -166,20 +191,29 @@ def _theme(*, dark: bool) -> ft.Theme:
     )
 
 
+def _text_theme() -> ft.TextTheme:
+    """Apply the bundled Chinese fallback to every Material text role."""
+
+    return ft.TextTheme(
+        **{
+            name: ft.TextStyle(
+                font_family=FONT_BODY,
+                font_family_fallback=FONT_FALLBACKS,
+            )
+            for name in _TEXT_THEME_STYLES
+        }
+    )
+
+
 def apply_page_theme(page: ft.Page) -> None:
     page.fonts = {
-        FONT_BODY: (
-            "https://github.com/googlefonts/dm-fonts/raw/main/Sans/fonts/ttf/"
-            "DMSans-Regular.ttf"
-        ),
-        f"{FONT_BODY}Medium": (
-            "https://github.com/googlefonts/dm-fonts/raw/main/Sans/fonts/ttf/"
-            "DMSans-Medium.ttf"
-        ),
-        FONT_DISPLAY: (
-            "https://github.com/googlefonts/outfit/raw/main/fonts/ttf/"
-            "Outfit-SemiBold.ttf"
-        ),
+        # Local assets keep the app usable offline and make Chinese rendering
+        # deterministic on both Android and Flet Web.
+        FONT_BODY: "fonts/DMSans-Regular.ttf",
+        f"{FONT_BODY}Medium": "fonts/DMSans-Medium.ttf",
+        FONT_DISPLAY: "fonts/Outfit-Variable.ttf",
+        FONT_CJK: "fonts/DroidSansFallbackFull.ttf",
+        FONT_SYMBOLS: "fonts/DejaVuSans.ttf",
     }
     page.theme = _theme(dark=False)
     page.dark_theme = _theme(dark=True)
@@ -199,6 +233,7 @@ def display_text(
         color=color,
         weight=weight,
         font_family=FONT_DISPLAY,
+        font_family_fallback=FONT_FALLBACKS,
     )
 
 

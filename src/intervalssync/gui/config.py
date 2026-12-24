@@ -45,6 +45,13 @@ class AppConfig:
     uploaded_workouts: dict[str, int] = field(default_factory=dict)
     # How many calendar days of planned workouts to upload (1 = today only).
     workout_days_ahead: int = 1
+    # XOSS (行者) official MCP activity sync. Tokens live in the OS vault,
+    # never here; these maps only record already-verified uploads.
+    xoss_uploaded_activities: dict[str, str] = field(default_factory=dict)
+    # XOSS workout id → [start_epoch_seconds, end_epoch_seconds], used to
+    # avoid uploading the same ride again from the iGPSPORT side.
+    xoss_activity_windows: dict[str, list[float]] = field(default_factory=dict)
+    xoss_sync_days: int = 365
 
 
 def load() -> AppConfig:

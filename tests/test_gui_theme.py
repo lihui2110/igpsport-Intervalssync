@@ -60,3 +60,24 @@ def test_is_dark_uses_system_brightness_when_theme_mode_is_system():
     assert theme.is_dark(page) is True
     page.platform_brightness = ft.Brightness.LIGHT
     assert theme.is_dark(page) is False
+
+
+def test_bundled_fonts_cover_chinese_and_status_symbols():
+    page = FakePage()
+    theme.apply_page_theme(page)
+
+    assert page.fonts[theme.FONT_BODY] == "fonts/DMSans-Regular.ttf"
+    assert page.fonts[theme.FONT_DISPLAY] == "fonts/Outfit-Variable.ttf"
+    assert page.fonts[theme.FONT_CJK] == "fonts/DroidSansFallbackFull.ttf"
+    assert page.fonts[theme.FONT_SYMBOLS] == "fonts/DejaVuSans.ttf"
+    assert theme.FONT_CJK in theme.FONT_FALLBACKS
+    assert theme.FONT_SYMBOLS in theme.FONT_FALLBACKS
+    assert page.theme.text_theme.body_large.font_family_fallback == [
+        theme.FONT_CJK,
+        theme.FONT_SYMBOLS,
+    ]
+    display = theme.display_text("同步完成 ✓")
+    assert display.font_family_fallback == [
+        theme.FONT_CJK,
+        theme.FONT_SYMBOLS,
+    ]

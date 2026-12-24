@@ -220,3 +220,95 @@ def test_save_requires_api_key(tmp_path, monkeypatch):
         for dialog in page.dialogs
         for text in _all_strings(dialog)
     )
+
+
+def test_settings_shows_xoss_official_oauth_card_and_disabled_actions():
+    page = FakePage()
+    config = config_module.AppConfig()
+    view = asyncio.run(
+        settings_view.build_settings_view(
+            page,
+            config,
+            FakeStore(),
+            on_saved=_noop,
+        )
+    )
+    strings = _all_strings(view)
+    assert "行者 XOSS" in strings
+    assert "官方 MCP OAuth" in strings
+    assert any("不保存行者账号密码" in value for value in strings)
+    assert any("Client Secret" in value for value in strings)
+    assert any("功率 / VO₂max / 训练负荷" in value for value in strings)
+    assert any("不会造数据" in value for value in strings)
+    assert _find_button(view, "连接行者账号").disabled is True
+    assert _find_button(view, "解除授权").visible is False
+
+
+def test_settings_xoss_connect_and_disconnect_callbacks_are_invoked():
+    page = FakePage()
+    config = config_module.AppConfig()
+    calls = []
+
+    async def on_connect():
+        calls.append("connect")
+        return None
+
+    async def on_disconnect():
+        calls.append("disconnect")
+        return None
+
+    view = asyncio.run(
+        settings_view.build_settings_view(
+            page,
+            config,
+            FakeStore(),
+            on_saved=_noop,
+            xoss_connected=False,
+            on_xoss_connect=on_connect,
+            on_xoss_disconnect=on_disconnect,
+        )
+    )
+    connect = _find_button(view, "连接行者账号")
+    assert connect.disabled is False
+    asyncio.run(connect.on_click(None))
+    assert calls == ["connect"]
+    assert any("行者账号已连接" in text for text in _all_strings(view))
+
+    view = asyncio.run(
+        settings_view.build_settings_view(
+            page,
+            config,
+            FakeStore(),
+            on_saved=_noop,
+            xoss_connected=True,
+            on_xoss_connect=on_connect,
+            on_xoss_disconnect=on_disconnect,
+        )
+    )
+    disconnect = _find_button(view, "解除授权")
+    assert disconnect.visible is True
+    asyncio.run(disconnect.on_click(None))
+    assert calls == ["connect", "disconnect"]
+    assert any("行者授权已解除" in text for text in _all_strings(view))
+
+
+def test_settings_xoss_disconnect_warning_is_shown():
+    page = FakePage()
+    config = config_module.AppConfig()
+
+    async def on_disconnect():
+        return "远程撤销未完成：offline"
+
+    view = asyncio.run(
+        settings_view.build_settings_view(
+            page,
+            config,
+            FakeStore(),
+            on_saved=_noop,
+            xoss_connected=True,
+            on_xoss_connect=lambda: _noop(),
+            on_xoss_disconnect=on_disconnect,
+        )
+    )
+    asyncio.run(_find_button(view, "解除授权").on_click(None))
+    assert any("远程撤销未完成" in text for text in _all_strings(view))

@@ -121,3 +121,37 @@ def test_fetch_athlete_weight_missing(monkeypatch):
         lambda self, *a, **k: FakeResponse(json_data={"name": "Athlete"}),
     )
     assert intervals_icu.fetch_athlete_weight("api-key") is None
+
+
+def test_fetch_activity_summaries_includes_start_and_duration(monkeypatch):
+    monkeypatch.setattr(
+        intervals_icu.requests,
+        "get",
+        lambda *args, **kwargs: FakeResponse(
+            json_data=[
+                {
+                    "id": "a",
+                    "external_id": "igpsport_1",
+                    "start_date": "2026-12-24T00:00:00Z",
+                    "moving_time": 3600,
+                },
+                {
+                    "id": "b",
+                    "start_date_local": "2026-12-24T08:00:00",
+                    "elapsed_time": 1800,
+                },
+            ]
+        ),
+    )
+    items = intervals_icu.fetch_activity_summaries(
+        "key", date(2026, 12, 1), date(2026, 12, 31)
+    )
+    assert len(items) == 2
+    assert items[0].activity_id == "a"
+    assert items[0].external_id == "igpsport_1"
+    assert items[0].start_time is not None
+    assert items[0].start_time.isoformat() == "2026-12-24T00:00:00+00:00"
+    assert items[0].duration_seconds == 3600
+    assert items[1].external_id is None
+    assert items[1].duration_seconds == 1800
+    assert items[1].start_time is not None

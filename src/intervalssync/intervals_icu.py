@@ -6,7 +6,7 @@ Activity upload/dedup, calendar workout fetch, and sport-settings lookup.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,14 @@ class ActivityUploadResult:
 class ActivityIdentities:
     activity_ids: set[str]
     external_ids: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ActivitySummary:
+    activity_id: str
+    external_id: str | None
+    start_time: datetime | None
+    duration_seconds: float | None
 
 
 @dataclass(frozen=True)
@@ -278,3 +286,65 @@ def fetch_athlete_weight(
     if not isinstance(data, dict):
         return None
     return _num(data.get("icu_weight")) or _num(data.get("weight"))
+
+
+def _parse_api_datetime(value: Any, *, default_utc: bool = True) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc if default_utc else None)
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+    return parsed.astimezone(timezone.utc)
+
+
+def fetch_activity_summaries(
+    api_key: str, oldest: date, newest: date
+) -> list[ActivitySummary]:
+    """Return activity IDs, external IDs, starts and durations for a range.
+
+    Used by the XOSS sync to avoid uploading a ride that already exists on
+    Intervals.icu, including one originally uploaded from iGPSPORT. Times are
+    normalized to UTC so cross-platform time-window checks are consistent.
+    """
+
+    resp = requests.get(
+        INTERVALS_ACTIVITIES_URL,
+        params={"oldest": oldest.isoformat(), "newest": newest.isoformat()},
+        auth=("API_KEY", api_key),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, list):
+        raise ValueError("intervals.icu activities response must be a list")
+    summaries: list[ActivitySummary] = []
+    for activity in data:
+        if not isinstance(activity, dict) or "id" not in activity:
+            continue
+        activity_id = _parse_activity_id(activity["id"])
+        if activity_id is None:
+            raise ValueError("intervals.icu activity id must be a nonempty string")
+        external_id = _parse_activity_id(activity.get("external_id"))
+        start = _parse_api_datetime(activity.get("start_date"))
+        if start is None:
+            start = _parse_api_datetime(
+                activity.get("start_date_local"), default_utc=False
+            )
+        duration = _num(activity.get("moving_time"))
+        if duration is None:
+            duration = _num(activity.get("elapsed_time"))
+        summaries.append(
+            ActivitySummary(
+                activity_id=activity_id,
+                external_id=external_id,
+                start_time=start,
+                duration_seconds=duration,
+            )
+        )
+    return summaries

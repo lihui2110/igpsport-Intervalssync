@@ -2,7 +2,7 @@
 name = "intervalssync"
 # This is the single source of truth for the version. Version tags must match
 # it (for example, v1.1.0); the Android workflow verifies that before building.
-version = "1.1.0"
+version = "1.2.0"
 description = "iGPSPORT 与 intervals.icu 双向同步助手"
 readme = "README.md"
 license = "MIT"

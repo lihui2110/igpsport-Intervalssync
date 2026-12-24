@@ -7,6 +7,7 @@ import pytest
 from intervalssync.gui import config as config_module
 from intervalssync.gui import sync_tasks
 from intervalssync.igpsport.core import SyncError, SyncResult
+from intervalssync.xoss.sync import XossSyncResult
 from intervalssync.igpsport.workout import WorkoutUploadResult
 
 
@@ -218,3 +219,99 @@ def test_network_error_in_activity_stage_is_fatal(saved_config):
     assert result.stopped_after_activity_error is True
     assert "offline" in (result.activity_error or "")
     assert result.failure_count == 1
+
+
+def test_xoss_only_sync_runs_without_igpsport_credentials(saved_config):
+    stages: list[str] = []
+
+    def xoss_runner(report, stage):
+        report("xoss found")
+        return XossSyncResult(uploaded=2, skipped=1)
+
+    result = sync_tasks.run_bidirectional_sync(
+        saved_config,
+        igp_password=None,
+        intervals_api_key="key",
+        on_stage=stages.append,
+        xoss_runner=xoss_runner,
+    )
+
+    assert result.activities is None
+    assert result.workouts is None
+    assert result.xoss is not None
+    assert result.xoss_uploaded == 2
+    assert result.success_count == 2
+    assert result.skipped_count == 1
+    assert result.failure_count == 0
+    assert stages == [sync_tasks.STAGE_XOSS, sync_tasks.STAGE_DONE]
+
+
+def test_xoss_runs_after_igpsport_activity_error(saved_config):
+    called: list[str] = []
+
+    def activity_sync(*_args, **_kwargs):
+        raise SyncError("login failed")
+
+    def workout_upload(*_args, **_kwargs):
+        called.append("workout")
+        return WorkoutUploadResult(uploaded=1)
+
+    def xoss_runner(report, stage):
+        called.append("xoss")
+        return XossSyncResult(uploaded=1)
+
+    result = sync_tasks.run_bidirectional_sync(
+        saved_config,
+        igp_password="secret",
+        intervals_api_key="key",
+        on_stage=lambda stage: None,
+        activity_sync_function=activity_sync,
+        workout_upload_function=workout_upload,
+        xoss_runner=xoss_runner,
+    )
+
+    assert called == ["xoss"]
+    assert result.activity_error
+    assert result.xoss is not None
+    assert result.xoss_uploaded == 1
+    assert result.workout_error is None
+    assert result.success_count == 1
+    assert result.failure_count == 1
+
+
+def test_xoss_failure_does_not_stop_workout_push(saved_config):
+    stages: list[str] = []
+    messages: list[str] = []
+
+    def activity_sync(*_args, **_kwargs):
+        return SyncResult(uploaded=1)
+
+    def workout_upload(*_args, **_kwargs):
+        return WorkoutUploadResult(uploaded=1)
+
+    def xoss_runner(report, stage):
+        raise RuntimeError("xoss down")
+
+    result = sync_tasks.run_bidirectional_sync(
+        saved_config,
+        igp_password="secret",
+        intervals_api_key="key",
+        progress=messages.append,
+        on_stage=stages.append,
+        activity_sync_function=activity_sync,
+        workout_upload_function=workout_upload,
+        xoss_runner=xoss_runner,
+    )
+
+    assert result.xoss_error == "xoss down"
+    assert result.activity_uploaded == 1
+    assert result.workout_uploaded == 1
+    assert result.success_count == 2
+    assert result.failure_count == 1
+    assert stages == [
+        sync_tasks.STAGE_ACTIVITY,
+        sync_tasks.STAGE_XOSS,
+        sync_tasks.STAGE_WORKOUT,
+        sync_tasks.STAGE_DONE,
+    ]
+    assert any("行者活动同步失败" in message for message in messages)

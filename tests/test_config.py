@@ -19,6 +19,9 @@ def test_defaults():
     assert cfg.uploaded_activities == {}
     assert cfg.uploaded_workouts == {}
     assert cfg.workout_days_ahead == 1
+    assert cfg.xoss_uploaded_activities == {}
+    assert cfg.xoss_activity_windows == {}
+    assert cfg.xoss_sync_days == 365
     assert not hasattr(cfg, "enable_bryton")
     assert not hasattr(cfg, "upload_dropbox")
     assert not hasattr(cfg, "lifetime_activities_uploaded")
@@ -105,6 +108,8 @@ def test_load_handles_old_config_without_activity_maps(tmp_path, monkeypatch):
     assert loaded.igp_user == "legacy@example.com"
     assert loaded.uploaded_activities == {}
     assert loaded.uploaded_workouts == {}
+    assert loaded.xoss_uploaded_activities == {}
+    assert loaded.xoss_activity_windows == {}
 
 
 def test_save_ignores_corrupt_existing_json(tmp_path, monkeypatch):
@@ -116,3 +121,26 @@ def test_save_ignores_corrupt_existing_json(tmp_path, monkeypatch):
     cfg = config_module.AppConfig(igp_user="me@example.com")
     config_module.save(cfg)
     assert json.loads(path.read_text(encoding="utf-8"))["igp_user"] == "me@example.com"
+
+
+def test_xoss_maps_roundtrip_without_changing_existing_fields(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(config_module, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config_module, "CONFIG_PATH", path)
+    cfg = config_module.AppConfig(
+        igp_user="rider@example.com",
+        uploaded_activities={"1": "icu-igp"},
+        xoss_uploaded_activities={"42": "icu-xoss"},
+        xoss_activity_windows={"42": [1798000000.0, 1800000000.0]},
+        xoss_sync_days=90,
+    )
+    config_module.save(cfg)
+    loaded = config_module.load()
+    assert loaded.uploaded_activities == {"1": "icu-igp"}
+    assert loaded.xoss_uploaded_activities == {"42": "icu-xoss"}
+    assert loaded.xoss_activity_windows == {
+        "42": [1798000000.0, 1800000000.0]
+    }
+    assert loaded.xoss_sync_days == 90

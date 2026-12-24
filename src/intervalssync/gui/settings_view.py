@@ -20,6 +20,10 @@ async def build_settings_view(
     config: config_module.AppConfig,
     store: secrets_module.SecretStore,
     on_saved: Callable[[], Awaitable[None]],
+    *,
+    xoss_connected: bool = False,
+    on_xoss_connect: Callable[[], Awaitable[str | None]] | None = None,
+    on_xoss_disconnect: Callable[[], Awaitable[str | None]] | None = None,
 ) -> ft.Control:
     existing_igp_password = await store.get(secrets_module.IGP_PASSWORD) or ""
     existing_api_key = await store.get(secrets_module.INTERVALS_API_KEY) or ""
@@ -320,6 +324,145 @@ async def build_settings_view(
         ),
     )
 
+    # ------------------------------------------------------------------ #
+    # 行者 XOSS official MCP OAuth connection
+    # ------------------------------------------------------------------ #
+    xoss_status_color = (
+        ft.Colors.TERTIARY if xoss_connected else ft.Colors.ON_SURFACE_VARIANT
+    )
+    xoss_status_text = ft.Text(
+        "已连接" if xoss_connected else "未连接",
+        size=12,
+        weight=ft.FontWeight.W_600,
+        color=xoss_status_color,
+    )
+    xoss_feedback = ft.Text(
+        "",
+        size=11,
+        color=ft.Colors.ON_SURFACE_VARIANT,
+        visible=False,
+    )
+    xoss_connect_button = ft.OutlinedButton(
+        "重新授权" if xoss_connected else "连接行者账号",
+        key="xoss-connect-button",
+        height=46,
+        disabled=on_xoss_connect is None,
+        style=ft.ButtonStyle(
+            color=theme.BRAND_ORANGE,
+            side=ft.BorderSide(1, theme.BRAND_ORANGE),
+            shape=ft.RoundedRectangleBorder(radius=18),
+            padding=ft.Padding(
+                theme.SPACE_MD, 11, theme.SPACE_MD, 11
+            ),
+        ),
+    )
+    xoss_connect_button.expand = True
+    xoss_disconnect_button = ft.TextButton(
+        "解除授权",
+        key="xoss-disconnect-button",
+        icon=ft.Icons.LINK_OFF_ROUNDED,
+        height=46,
+        visible=xoss_connected and on_xoss_disconnect is not None,
+        disabled=on_xoss_disconnect is None,
+        style=ft.ButtonStyle(
+            color=ft.Colors.ERROR,
+            padding=ft.Padding(
+                theme.SPACE_SM, 11, theme.SPACE_SM, 11
+            ),
+        ),
+    )
+
+    async def _on_xoss_connect(_: ft.ControlEvent) -> None:
+        if on_xoss_connect is None:
+            return
+        xoss_connect_button.disabled = True
+        xoss_disconnect_button.disabled = True
+        xoss_feedback.value = "正在打开行者授权页面…"
+        xoss_feedback.visible = True
+        page.update()
+        try:
+            message = await on_xoss_connect()
+        except Exception as exc:  # noqa: BLE001 — settings must recover
+            message = f"行者连接失败：{exc}"
+        finally:
+            xoss_connect_button.disabled = on_xoss_connect is None
+            xoss_disconnect_button.disabled = on_xoss_disconnect is None
+        if message:
+            xoss_feedback.value = message
+        elif not xoss_connected:
+            xoss_feedback.value = "行者账号已连接。"
+        xoss_feedback.visible = bool(xoss_feedback.value)
+        page.update()
+
+    async def _on_xoss_disconnect(_: ft.ControlEvent) -> None:
+        if on_xoss_disconnect is None:
+            return
+        xoss_connect_button.disabled = True
+        xoss_disconnect_button.disabled = True
+        xoss_feedback.value = "正在解除行者授权…"
+        xoss_feedback.visible = True
+        page.update()
+        try:
+            message = await on_xoss_disconnect()
+        except Exception as exc:  # noqa: BLE001 — settings must recover
+            message = f"行者解除授权失败：{exc}"
+        finally:
+            xoss_connect_button.disabled = on_xoss_connect is None
+            xoss_disconnect_button.disabled = on_xoss_disconnect is None
+        xoss_feedback.value = message or "行者授权已解除。"
+        xoss_feedback.visible = True
+        page.update()
+
+    xoss_connect_button.on_click = _on_xoss_connect
+    xoss_disconnect_button.on_click = _on_xoss_disconnect
+    xoss_card = ft.Container(
+        key="xoss-connection-card",
+        bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+        border_radius=theme.RADIUS_LG,
+        padding=ft.Padding(theme.SPACE_LG, 18, theme.SPACE_LG, 18),
+        content=ft.Column(
+            spacing=theme.SPACE_SM,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                _section_label(ft.Icons.CLOUD_SYNC_OUTLINED, "行者 XOSS"),
+                ft.Row(
+                    spacing=7,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Icon(
+                            ft.Icons.CIRCLE,
+                            size=8,
+                            color=xoss_status_color,
+                        ),
+                        xoss_status_text,
+                        ft.Text(
+                            "官方 MCP OAuth",
+                            size=10,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                    ],
+                ),
+                ft.Text(
+                    "通过行者官方 MCP OAuth 读取活动与轨迹；不保存行者账号密码，"
+                    "也不包含 Client Secret。",
+                    size=11,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                ),
+                ft.Text(
+                    "官方 MCP 当前不提供功率 / VO₂max / 训练负荷；"
+                    "无可用轨迹点的活动会跳过，不会造数据。",
+                    size=11,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                ),
+                xoss_feedback,
+                ft.Row(
+                    spacing=8,
+                    controls=[xoss_connect_button, xoss_disconnect_button],
+                ),
+            ],
+        ),
+    )
+
     return ft.Column(
         spacing=theme.SPACE_MD,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -327,6 +470,7 @@ async def build_settings_view(
             theme.display_text("设置", size=26, color=ft.Colors.ON_SURFACE),
             theme.muted_text("管理账号、API Key 与同步范围", page, size=12),
             form,
+            xoss_card,
             ft.Text(
                 f"版本号：{__version__}",
                 size=11,

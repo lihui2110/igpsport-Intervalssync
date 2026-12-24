@@ -47,6 +47,18 @@ def test_has_credentials_requires_igpsport_password_and_api_key():
     assert asyncio.run(app._has_credentials(config, store)) is True
 
 
+def test_has_credentials_accepts_xoss_as_a_data_source():
+    config = config_module.AppConfig()
+    store = FakeStore(
+        {
+            secrets_module.INTERVALS_API_KEY: "api-key",
+            secrets_module.XOSS_REFRESH_TOKEN: "refresh-token",
+        }
+    )
+
+    assert asyncio.run(app._has_credentials(config, store)) is True
+
+
 def test_connection_flags_and_missing_account():
     config = config_module.AppConfig(igp_user="rider@example.com")
     store = FakeStore(
@@ -55,10 +67,25 @@ def test_connection_flags_and_missing_account():
             secrets_module.INTERVALS_API_KEY: "api-key",
         }
     )
-    assert asyncio.run(app._connection_flags(config, store)) == (True, True)
+    assert asyncio.run(app._connection_flags(config, store)) == (
+        True,
+        True,
+        False,
+    )
+
+    store.values[secrets_module.XOSS_REFRESH_TOKEN] = "refresh-token"
+    assert asyncio.run(app._connection_flags(config, store)) == (
+        True,
+        True,
+        True,
+    )
 
     empty_store = FakeStore({})
-    assert asyncio.run(app._connection_flags(config, empty_store)) == (False, False)
+    assert asyncio.run(app._connection_flags(config, empty_store)) == (
+        False,
+        False,
+        False,
+    )
 
 
 def test_header_is_centered_with_brand_title():
@@ -146,19 +173,30 @@ def test_dock_switch_keeps_live_sync_view_and_refreshes_connections(
     )
     page = FakePage()
     sync_builds: list[object] = []
+    sync_kwargs: list[dict] = []
     settings_builds: list[object] = []
 
     class FakeSyncHandle:
         def __init__(self):
             self.control = ft.Text("live-sync-view")
-            self.refresh_calls: list[tuple[bool, bool]] = []
+            self.actions = ft.Container(
+                key="sync-actions",
+                content=ft.Text("live-sync-actions"),
+            )
+            self.refresh_calls: list[tuple[bool, bool, bool]] = []
 
-        def refresh_connections(self, igpsport: bool, intervals: bool) -> None:
-            self.refresh_calls.append((igpsport, intervals))
+        def refresh_connections(
+            self,
+            igpsport: bool,
+            intervals: bool,
+            xoss: bool = False,
+        ) -> None:
+            self.refresh_calls.append((igpsport, intervals, xoss))
 
     def fake_build_sync(*args, **kwargs):
         handle = FakeSyncHandle()
         sync_builds.append(handle)
+        sync_kwargs.append(kwargs)
         return handle
 
     async def fake_build_settings(*args, **kwargs):
@@ -179,9 +217,19 @@ def test_dock_switch_keeps_live_sync_view_and_refreshes_connections(
     assert isinstance(root, ft.SafeArea)
     assert isinstance(root.content, ft.Column)
     assert root.expand is True
+    root_column = root.content
+    assert len(root_column.controls) == 3
+    scroll_content, actions_host, dock_control = root_column.controls
+    assert isinstance(scroll_content, ft.Column)
+    assert scroll_content.scroll == ft.ScrollMode.AUTO
+    assert actions_host.visible is True
+    assert actions_host.content.key == "sync-actions"
+    assert dock_control.key == "bottom-dock"
     dock = _find_by_key(root, "bottom-dock")
     assert dock.bgcolor == ft.Colors.SURFACE
     assert len(sync_builds) == 1
+    assert sync_kwargs[0]["xoss_connected"] is False
+    assert callable(sync_kwargs[0]["on_open_settings"])
     assert "live-sync-view" in _all_strings(root)
 
     settings_item = _find_by_key(root, "dock-设置")
@@ -192,7 +240,11 @@ def test_dock_switch_keeps_live_sync_view_and_refreshes_connections(
     assert settings_icon.color == "#FF4D00"
     assert settings_indicator.bgcolor == "#FF4D00"
     assert len(settings_builds) == 1
+    assert settings_builds[0]["xoss_connected"] is False
+    assert callable(settings_builds[0]["on_xoss_connect"])
+    assert callable(settings_builds[0]["on_xoss_disconnect"])
     assert "settings-view" in _all_strings(root)
+    assert actions_host.visible is False
 
     sync_item = _find_by_key(root, "dock-同步")
     _, _, sync_indicator = sync_item.content.controls
@@ -200,5 +252,6 @@ def test_dock_switch_keeps_live_sync_view_and_refreshes_connections(
     assert sync_indicator.bgcolor == "#FF4D00"
     assert settings_indicator.bgcolor == ft.Colors.TRANSPARENT
     assert len(sync_builds) == 1
-    assert sync_builds[0].refresh_calls == [(True, True)]
+    assert sync_builds[0].refresh_calls == [(True, True, False)]
+    assert actions_host.visible is True
     assert "live-sync-view" in _all_strings(root)

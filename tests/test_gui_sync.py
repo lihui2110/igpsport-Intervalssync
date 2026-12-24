@@ -40,7 +40,7 @@ def _click_sync(config):
         run_thread=lambda fn, *args: fn(*args),
     )
     store = SimpleNamespace(get=AsyncMock(return_value="offline-test-value"))
-    view = sync_view.build_sync_view(page, config, store).control
+    view = sync_view.build_sync_view(page, config, store).ui
     button = next(
         c
         for c in _walk(view)

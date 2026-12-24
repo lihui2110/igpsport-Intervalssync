@@ -48,3 +48,30 @@ components are:
 
 Android builds use Flet Build Action, Flutter, the Android SDK/NDK, and Python
 3.13. Those components remain under their own licenses and copyright notices.
+
+Official API references
+-----------------------
+
+- XOSS (行者) official developer/MCP documentation:
+  https://developer.imxingzhe.com/docs/mcp/mcp-user-guide/
+  The app uses the official MCP OAuth endpoint and official MCP tools. It does
+  not use undocumented or private web endpoints.
+- The official XOSSStudio annual-review reference project informed the
+  observed workout field names, time-window duplicate handling and the
+  statement that the MCP does not expose power/VO2max/training-load fields:
+  https://github.com/XOSSStudio/annual-review
+
+Bundled fonts
+-------------
+
+The Android app bundles the following fonts for offline rendering and Chinese
+fallback. Their license files are included in assets/fonts:
+
+- DMSans (DMSans-Regular.ttf, DMSans-Medium.ttf) — SIL Open Font License 1.1
+  (assets/fonts/OFL-DMSans.txt)
+- Outfit (Outfit-Variable.ttf) — SIL Open Font License 1.1
+  (assets/fonts/OFL-Outfit.txt)
+- Droid Sans Fallback (DroidSansFallbackFull.ttf) — Apache License 2.0
+  (assets/fonts/DroidSansFallback-LICENSE.txt)
+- DejaVu Sans (DejaVuSans.ttf) — Bitstream Vera / DejaVu font license
+  (assets/fonts/DejaVuSans-LICENSE.txt)

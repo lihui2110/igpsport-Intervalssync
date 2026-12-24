@@ -23,12 +23,14 @@ from ..igpsport.workout import (
     apply_uploaded_workout_map,
     upload_workouts as igp_upload_workouts,
 )
+from ..xoss.sync import XossSyncResult
 from . import config as config_module
 
 Progress = Callable[[str], None]
 StageCallback = Callable[[str], None]
 
 STAGE_ACTIVITY = "activity"
+STAGE_XOSS = "xoss"
 STAGE_WORKOUT = "workout"
 STAGE_DONE = "done"
 
@@ -43,7 +45,9 @@ class BidirectionalSyncResult:
 
     activities: IgpSyncResult | None = None
     workouts: WorkoutUploadResult | None = None
+    xoss: XossSyncResult | None = None
     activity_error: str | None = None
+    xoss_error: str | None = None
     workout_error: str | None = None
     stopped_after_activity_error: bool = False
 
@@ -80,16 +84,30 @@ class BidirectionalSyncResult:
         return 1 if self.workout_error else 0
 
     @property
+    def xoss_uploaded(self) -> int:
+        return self.xoss.uploaded if self.xoss is not None else 0
+
+    @property
+    def xoss_skipped(self) -> int:
+        return self.xoss.skipped_total if self.xoss is not None else 0
+
+    @property
+    def xoss_failed(self) -> int:
+        if self.xoss is not None:
+            return self.xoss.failed
+        return 1 if self.xoss_error else 0
+
+    @property
     def success_count(self) -> int:
-        return self.activity_uploaded + self.workout_uploaded
+        return self.activity_uploaded + self.xoss_uploaded + self.workout_uploaded
 
     @property
     def skipped_count(self) -> int:
-        return self.activity_skipped + self.workout_skipped
+        return self.activity_skipped + self.xoss_skipped + self.workout_skipped
 
     @property
     def failure_count(self) -> int:
-        return self.activity_failed + self.workout_failed
+        return self.activity_failed + self.xoss_failed + self.workout_failed
 
 
 def build_igpsport_activity_config(
@@ -189,50 +207,64 @@ def run_igpsport_workout_upload(
 def run_bidirectional_sync(
     config: config_module.AppConfig,
     *,
-    igp_password: str,
+    igp_password: str | None,
     intervals_api_key: str,
     progress: Progress | None = None,
     on_stage: StageCallback | None = None,
     activity_sync_function: Callable[..., IgpSyncResult] | None = None,
     workout_upload_function: Callable[..., WorkoutUploadResult] | None = None,
+    xoss_runner: Callable[[Progress, StageCallback], XossSyncResult] | None = None,
 ) -> BidirectionalSyncResult:
-    """Run activities first, then workouts, in one sequential job.
+    """Run activities from every configured source, then push workouts.
 
-    Per-activity failures are normal results from the core sync and do not stop
-    the workflow. An exception (authentication failure, checkpoint write
-    failure, network failure outside the core's item-level handling) is treated
-    as fatal for the current stage: stage two is not started if stage one
-    raises.
+    iGPSPORT and XOSS are independent activity sources. A failure in one source
+    is recorded and does not prevent the other source from running. The
+    iGPSPORT workout push still follows the existing rule: it is skipped when
+    the iGPSPORT activity stage fails. An iGPSPORT credential may be omitted
+    for a XOSS-only setup.
     """
     report = progress or _noop
     stage = on_stage or _noop
     result = BidirectionalSyncResult()
 
-    stage(STAGE_ACTIVITY)
-    try:
-        result.activities = run_igpsport_activity_sync(
-            config,
-            igp_password=igp_password,
-            intervals_api_key=intervals_api_key,
-            progress=report,
-            sync_function=activity_sync_function,
-        )
-    except Exception as exc:  # noqa: BLE001 — reported to the user by the view
-        result.activity_error = str(exc)
-        result.stopped_after_activity_error = True
+    if igp_password is not None:
+        stage(STAGE_ACTIVITY)
+        try:
+            result.activities = run_igpsport_activity_sync(
+                config,
+                igp_password=igp_password,
+                intervals_api_key=intervals_api_key,
+                progress=report,
+                sync_function=activity_sync_function,
+            )
+        except Exception as exc:  # noqa: BLE001 — reported to the user by the view
+            result.activity_error = str(exc)
+            result.stopped_after_activity_error = True
+            report(f"✗ 活动同步失败：{exc}")
+
+    if xoss_runner is not None:
+        stage(STAGE_XOSS)
+        try:
+            result.xoss = xoss_runner(report, stage)
+        except Exception as exc:  # noqa: BLE001 — isolated platform failure
+            result.xoss_error = str(exc)
+            report(f"✗ 行者活动同步失败：{exc}")
+
+    if igp_password is not None and not result.activity_error:
+        stage(STAGE_WORKOUT)
+        try:
+            result.workouts = run_igpsport_workout_upload(
+                config,
+                igp_password=igp_password,
+                intervals_api_key=intervals_api_key,
+                progress=report,
+                upload_function=workout_upload_function,
+            )
+        except Exception as exc:  # noqa: BLE001 — reported to the user by the view
+            result.workout_error = str(exc)
+            report(f"✗ 训练课程推送失败：{exc}")
+
+    if result.activity_error:
         return result
-
-    stage(STAGE_WORKOUT)
-    try:
-        result.workouts = run_igpsport_workout_upload(
-            config,
-            igp_password=igp_password,
-            intervals_api_key=intervals_api_key,
-            progress=report,
-            upload_function=workout_upload_function,
-        )
-    except Exception as exc:  # noqa: BLE001 — reported to the user by the view
-        result.workout_error = str(exc)
-
     stage(STAGE_DONE)
     return result

@@ -1,38 +1,97 @@
-# Android 签名说明
+# Android 签名说明（现有应用升级专用）
 
-自动构建工作流 `.github/workflows/android-build-release.yml` 支持两种签名模式：
+本项目的 Android 包名是 `app.intervalssync.igpsport`。**这是现有应用的无损升级**，不是新应用：新 APK 必须使用与当前已安装应用相同的签名证书，Android 才会允许覆盖安装并保留 iGPSPORT 账号/密码、Intervals.icu API Key、同步历史和设置。
 
-- **调试签名**：未配置稳定签名 Secrets 时，Flet/Android 使用调试密钥签名。APK 可以安装，适合验证；但调试密钥通常不是长期保存的固定密钥，不建议把它当作可长期升级的正式签名。
-- **稳定签名**：在仓库的 **Settings → Secrets and variables → Actions** 中配置以下 Repository secrets 后，构建会自动使用稳定密钥签名。
+## 当前阻塞状态
+
+**v1.2.0 正式 Release 暂停发布。**
+
+截至本次构建，仓库和本机都没有找到当前已安装应用对应的原始 Keystore、原始证书 SHA-256 或 GitHub 签名 Secrets。没有这些材料，无法保证覆盖安装成功。请先提供：
+
+- 原始 Keystore 文件（Base64 文本）；
+- keystore 密码、密钥别名、密钥密码；
+- 原始签名证书 SHA-256；
+- 当前手机已安装 APK 的版本信息/签名证书（用于核对）。
+
+在拿到这些材料前：
+
+- 不生成新密钥；
+- 不使用 debug 证书冒充正式升级包；
+- 不要求用户卸载现有应用；
+- 不发布 `v1.2.0` 正式 Release。
+
+## 签名 Secrets
+
+在仓库的 **Settings → Secrets and variables → Actions** 中配置：
 
 | Secret 名称 | 内容 |
 | --- | --- |
-| `KEYSTORE_BASE64` | 刚生成的 Android keystore 文件的 Base64 文本（单行即可） |
+| `KEYSTORE_BASE64` | **原始** Android keystore 文件的 Base64 文本（单行） |
 | `KEYSTORE_PASSWORD` | keystore 密码 |
-| `KEY_ALIAS` | 密钥别名 |
+| `KEY_ALIAS` | 原始密钥别名 |
 | `KEY_PASSWORD` | 该别名对应的密钥密码 |
+| `RELEASE_CERT_SHA256` | **原始签名证书**的 SHA-256（小写十六进制，可含冒号，workflow 会规范化） |
 
-工作流只在临时 runner 的 `$RUNNER_TEMP` 中还原 keystore，构建结束即销毁；不会把 keystore 提交到 Git，也不会把 keystore 上传为 Artifact。Release 页面的“构建信息”会明确写出本次是稳定签名还是调试签名，并尽量附带签名证书主体和 SHA256。
+工作流只在临时 runner 的 `$RUNNER_TEMP` 中还原 keystore，构建结束即销毁；不会把 keystore、密码或 Base64 提交到 Git，也不会把 keystore 上传为 Artifact。
 
-## 重要要求
+## 如何取得原始证书 SHA-256
 
-1. 如果以后还要用相同的包名 `app.intervalssync.igpsport` 覆盖升级，**必须始终使用同一份稳定签名密钥**。更换密钥后 Android 会拒绝覆盖安装，只能先卸载旧版本（会丢失应用内配置）。
-2. 不要提交 keystore，不要把 Base64 或密码写进工作流、README、Issue 或聊天记录。
-3. 请把 keystore 和密码保存在离线安全的位置，并确保至少有一个可恢复的备份。
-4. 发布标签应与 `pyproject.toml` 的版本一致，例如版本 `1.1.0` 对应标签 `v1.1.0`。版本标签发布后不要复用同一标签重新发布不同内容。
-
-## 生成密钥示例
-
-只在本地安全环境执行；生成后按上面的 Secret 名称配置到 GitHub。
+如果手里有当前已安装应用的 APK：
 
 ```bash
-keytool -genkeypair \
-  -keystore release.jks \
-  -alias igpsport-release \
-  -keyalg RSA -keysize 2048 -validity 10000
-
-# Base64（Linux）
-base64 -w0 release.jks > release.jks.b64
+apksigner verify --print-certs current-app.apk | grep -m1 'SHA-256'
 ```
 
-`KEYSTORE_BASE64` 填 `release.jks.b64` 的内容，`KEY_ALIAS` 填 `igpsport-release`，两个密码字段分别填 keystore 密码和该别名密钥密码（生成时可设成相同）。配置完成后建议先手动运行一次构建，确认 Release 的签名信息变为稳定签名，再考虑发布正式版本。
+如果手里有原始 keystore：
+
+```bash
+keytool -list -v -keystore release.jks -alias <原始别名> | grep -m1 'SHA256'
+```
+
+两项结果必须是同一份证书的 SHA-256。`RELEASE_CERT_SHA256` 填其中任意一处得到的值即可。不要把 keystore、密码或指纹直接发到 Issue/公共聊天。
+
+## 工作流门禁
+
+`v*` 标签属于正式发布，工作流现在会：
+
+1. 要求 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD` 全部存在；
+2. 要求 `RELEASE_CERT_SHA256` 存在；
+3. 构建后执行 `apksigner verify --print-certs`，把 APK 的实际签名证书 SHA-256 与 `RELEASE_CERT_SHA256` 比较；
+4. 两者不一致时构建失败；
+5. Release job 再次要求签名模式为 `stable`，否则拒绝发布；
+6. 校验 APK 的 `versionName` 与 `versionCode`。
+
+任何一项失败，都不会创建或发布 Release。
+
+## 手动/main 构建
+
+没有签名 Secrets 时，`workflow_dispatch` 和 `main` 推送仍然可以构建 **debug 测试 APK**：
+
+- Artifact 名称带 `-debug`；
+- 工作流写入 `signing-mode.txt`，并在步骤摘要中注明“debug test build”；
+- 不会创建 GitHub Release；
+- 不能作为正式升级包，不能用来覆盖现有应用（除非现有应用本身就是同一 debug 证书签名的预览版）。
+
+即使现有应用是 debug 签名，也必须使用**同一份原始 debug 密钥**；不能用工作流默认生成的新 debug 证书覆盖安装。当前已发布的 `v1.1.0` 本身也是 debug 签名，不能据此推断或生成新的正式密钥。
+
+## 版本和升级顺序
+
+- `versionCode` 由 `pyproject.toml` 版本确定性计算：`major*10000 + minor*100 + patch`；
+- `1.2.0` → `10200`，高于已知的 v1.1.0（versionCode 3）和旧预览版（versionCode 7）；
+- 每次发布必须保持 `versionCode` 严格递增；
+- `versionName`、`pyproject.toml`、`_version.py` 和 Git 标签必须一致。
+
+## 绝对不要做
+
+- 不要提交 keystore、密码、Base64 或 token；
+- 不要为同一包名生成新的正式密钥（Android 会拒绝覆盖安装）；
+- 不要把 debug APK 发布成正式 Release；
+- 不要在 `RELEASE_CERT_SHA256` 校验失败时绕过门禁。
+
+## 如果确实丢失了原始 keystore
+
+那将无法对现有应用进行无损覆盖升级。此时只能：
+
+1. 暂停正式发布；
+2. 从备份、旧电脑、原构建环境或 GitHub 旧 Secrets 中恢复原始 keystore；
+3. 如果确实无法恢复，明确告知用户升级无法保留现有应用数据，需要用户自行决定是否卸载重装；不能由 CI 自动改为新密钥后发布并声称“无损升级”。
