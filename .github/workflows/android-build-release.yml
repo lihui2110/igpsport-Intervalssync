@@ -233,7 +233,12 @@ jobs:
             python3 .github/scripts/apk_probe.py "${apk}" \
               --expect-abi arm64-v8a \
               --expect-so-mode deflated \
-              --expect-clean
+              --expect-clean \
+              --expect-asset assets/fonts/DMSans-Regular.ttf \
+              --expect-asset assets/fonts/DMSans-Medium.ttf \
+              --expect-asset assets/fonts/Outfit-Variable.ttf \
+              --expect-asset assets/fonts/DroidSansFallbackFull.ttf \
+              --expect-asset assets/fonts/DejaVuSans.ttf
 
             aapt_bin=""
             for candidate in \

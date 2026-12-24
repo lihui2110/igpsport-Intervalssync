@@ -149,6 +149,7 @@ sha256sum -c igpsport-Intervalssync-1.2.0-arm64.apk.sha256
 ## 行者（XOSS）接入说明
 
 - 官方文档：<https://developer.imxingzhe.com/docs/mcp/mcp-user-guide/>
+- 本机真实端点验证记录：[docs/XOSS_API_VERIFICATION.md](docs/XOSS_API_VERIFICATION.md)（已确认官方 MCP 401/OAuth 元数据/动态注册/授权页/token 端点；真实账号授权仍待完成）
 - 使用官方 MCP 地址 `https://www.imxingzhe.com/mcp/v1/` 和官方 OAuth 元数据：
   - `https://www.imxingzhe.com/.well-known/oauth-protected-resource/mcp/v1/`
   - `https://www.imxingzhe.com/.well-known/oauth-authorization-server/mcp/oauth`

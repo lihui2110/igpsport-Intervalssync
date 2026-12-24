@@ -34,7 +34,7 @@ def _entry_dict(info: zipfile.ZipInfo) -> dict:
     }
 
 
-def probe(path: Path) -> dict:
+def probe(path: Path, *, required_assets: list[str] | None = None) -> dict:
     with zipfile.ZipFile(path) as apk:
         infos = [info for info in apk.infolist() if not info.is_dir()]
         names = [info.filename for info in infos]
@@ -72,6 +72,10 @@ def probe(path: Path) -> dict:
                 info for info in app_zip.infolist() if not info.is_dir()
             ]
         app_names = [info.filename for info in app_infos]
+        required_asset_names = list(required_assets or [])
+        missing_assets = [
+            name for name in required_asset_names if name not in app_names
+        ]
         app_top = [
             _entry_dict(info)
             for info in sorted(
@@ -171,6 +175,8 @@ def probe(path: Path) -> dict:
                 "docs_bytes": app_bytes("docs"),
                 "src_bytes": app_bytes("src"),
                 "assets_bytes": app_bytes("assets"),
+                "required_assets": required_asset_names,
+                "missing_assets": missing_assets,
                 "top_entries": app_top,
             },
             "top_entries": top_entries,
@@ -185,9 +191,15 @@ def main() -> None:
     parser.add_argument("--expect-so-mode", choices=("stored", "deflated"))
     parser.add_argument("--expect-no-github", action="store_true")
     parser.add_argument("--expect-clean", action="store_true")
+    parser.add_argument(
+        "--expect-asset",
+        action="append",
+        default=[],
+        help="Fail when assets/app.zip is missing this entry (repeatable).",
+    )
     args = parser.parse_args()
 
-    data = probe(args.apk)
+    data = probe(args.apk, required_assets=args.expect_asset)
 
     if args.expect_abi and data["abis"] != sorted(args.expect_abi):
         raise SystemExit(
@@ -204,6 +216,11 @@ def main() -> None:
         for key in (".venv", ".git", ".github", "tests", "docs"):
             if data["app_zip"][f"has_{key.lstrip('.').replace('-', '_')}"]:
                 raise SystemExit(f"assets/app.zip still contains {key}")
+    if args.expect_asset and data["app_zip"]["missing_assets"]:
+        raise SystemExit(
+            "assets/app.zip is missing required asset(s): "
+            + ", ".join(data["app_zip"]["missing_assets"])
+        )
 
     rendered = json.dumps(data, ensure_ascii=False, indent=2)
     if args.out:

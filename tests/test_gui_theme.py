@@ -81,3 +81,25 @@ def test_bundled_fonts_cover_chinese_and_status_symbols():
         theme.FONT_CJK,
         theme.FONT_SYMBOLS,
     ]
+
+
+def test_bundled_font_files_exist_and_are_valid_ttf():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+    for name in (
+        "DMSans-Regular.ttf",
+        "DMSans-Medium.ttf",
+        "Outfit-Variable.ttf",
+        "DroidSansFallbackFull.ttf",
+        "DejaVuSans.ttf",
+    ):
+        path = root / name
+        assert path.is_file(), name
+        assert path.stat().st_size > 0, name
+        assert path.read_bytes()[:4] in {
+            b"\x00\x01\x00\x00",
+            b"OTTO",
+            b"true",
+            b"ttcf",
+        }, name
