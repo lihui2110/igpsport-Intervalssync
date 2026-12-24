@@ -255,3 +255,47 @@ def test_dock_switch_keeps_live_sync_view_and_refreshes_connections(
     assert sync_builds[0].refresh_calls == [(True, True, False)]
     assert actions_host.visible is True
     assert "live-sync-view" in _all_strings(root)
+
+
+def test_app_opens_sync_for_xoss_only_credentials(monkeypatch):
+    config = config_module.AppConfig()
+    store = FakeStore(
+        {
+            secrets_module.INTERVALS_API_KEY: "api-key",
+            secrets_module.XOSS_CLIENT_ID: "client-1",
+            secrets_module.XOSS_REFRESH_TOKEN: "refresh-1",
+        }
+    )
+    page = FakePage()
+    sync_kwargs: list[dict] = []
+
+    class Handle:
+        def __init__(self):
+            self.control = ft.Text("live-sync-view")
+            self.actions = ft.Container(key="sync-actions")
+
+        def refresh_connections(self, *args, **kwargs):
+            return None
+
+    def fake_build_sync(*args, **kwargs):
+        sync_kwargs.append(kwargs)
+        return Handle()
+
+    def fail_settings(*args, **kwargs):
+        raise AssertionError("settings should not be built for XOSS-only start")
+
+    monkeypatch.setattr(config_module, "load", lambda: config)
+    monkeypatch.setattr(
+        app, "_secret_store_for_platform", lambda platform: (store, None)
+    )
+    monkeypatch.setattr(app, "build_sync_view", fake_build_sync)
+    monkeypatch.setattr(app, "build_settings_view", fail_settings)
+
+    asyncio.run(app._app(page))
+
+    assert len(sync_kwargs) == 1
+    assert sync_kwargs[0]["igpsport_connected"] is False
+    assert sync_kwargs[0]["intervals_connected"] is True
+    assert sync_kwargs[0]["xoss_connected"] is True
+    root = page.controls[0]
+    assert root.content.controls[1].visible is True
